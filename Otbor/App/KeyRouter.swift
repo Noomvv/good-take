@@ -45,6 +45,9 @@ final class KeyRouter {
         default: break
         }
 
+        // Цифры основного ряда и цифрового блока.
+        let digits: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9,
+                                     83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9]
         let action: () -> Void
         switch keyCode {
         case 49: action = { if playable { player.toggle(duration: duration) } }
@@ -55,7 +58,10 @@ final class KeyRouter {
         case 31: action = { library.setOut(player.time) }
         case 36, 76: action = { if library.hasMarks { library.saveSegment(at: player.time) } else { library.approve() } }
         case 7: action = { library.reject() }
-        case 53: action = { library.clearMarks(); library.selectedSegmentID = nil }
+        case 3: action = { if clip != nil { library.folderQuery = "" } }
+        case 11: action = { library.blackBackground.toggle() }
+        case _ where digits[keyCode] != nil: action = { library.place(digit: digits[keyCode]!) }
+        case 53: action = { library.folderQuery = nil; library.clearMarks(); library.selectedSegmentID = nil }
         case 51, 117: action = { if let id = library.selectedSegmentID { library.deleteSegment(id) } }
         default: return false
         }

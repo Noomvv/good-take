@@ -55,6 +55,10 @@ struct Clip: Codable, Identifiable, Equatable {
     var originalPath: String
     var kind: MediaKind
     var status: Status = .new
+    /// Папка внутри «Одобрено», куда клип положили при отборе. nil: лежит как в исходниках.
+    var folder: String?
+    /// Решение отменили: клип с отрезками остаётся в новых и сам не переезжает, пока его не тронут.
+    var held: Bool?
     var fileSize: Int64 = 0
     var segments: [Segment] = []
     var note = ""
@@ -86,12 +90,15 @@ struct Manifest: Codable {
     var version = Manifest.currentVersion
     var about = Manifest.aboutText
     var updatedAt = Date()
+    /// Папки для готового по порядку: первая выбирается клавишей 1, вторая клавишей 2.
+    var folders: [String]?
     var clips: [Clip] = []
 
     static let aboutText = """
     Разметка архива исходников, сделана человеком в приложении «Отбор». \
     Использовать можно только клипы со status = approved. Если у клипа есть segments, годятся только эти отрезки \
     (start и end в секундах от начала файла); если segments пуст, клип годен целиком. \
+    folder: в какую папку человек положил клип (для чего он пригодится). \
     status = new: ещё не просмотрен, rejected: брак. Пути указаны относительно папки архива. \
     Сначала смотри кадры из frames, а не само видео. Файл ведёт приложение, вручную его не менять.
     """

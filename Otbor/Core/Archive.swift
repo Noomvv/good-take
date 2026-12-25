@@ -24,7 +24,10 @@ struct Archive {
     var serviceURL: URL { root.appending(path: Archive.serviceFolder, directoryHint: .isDirectory) }
     var manifestURL: URL { serviceURL.appending(path: "manifest.json") }
     var markdownURL: URL { serviceURL.appending(path: "МАНИФЕСТ.md") }
-    var timelineURL: URL { serviceURL.appending(path: "Одобренное.fcpxml") }
+    /// Таймлайн всего годного или одной группы.
+    func timelineURL(_ group: String? = nil) -> URL {
+        serviceURL.appending(path: group.map { "Одобренное, \($0).fcpxml" } ?? "Одобренное.fcpxml")
+    }
 
     func url(_ relative: String) -> URL { root.appending(path: relative, directoryHint: .notDirectory) }
 
@@ -44,12 +47,40 @@ struct Archive {
     }
 
     /// Подпапки сохраняются, чтобы одинаковые имена с разных карт не сталкивались.
-    static func path(for original: String, status: Status) -> String {
+    /// В папке для готового структура исходников не нужна, там только сам файл.
+    static func path(for original: String, status: Status, folder: String? = nil) -> String {
         switch status {
         case .new: original
-        case .approved: approvedFolder + "/" + original
+        case .approved: approvedFolder + "/" + (folder.map { $0 + "/" + (original as NSString).lastPathComponent } ?? original)
         case .rejected: rejectedFolder + "/" + original
         }
+    }
+
+    /// В какой папке для готового лежит файл. nil: папка повторяет исходную или её нет.
+    static func folder(ofPath path: String, original: String?, folders: [String]) -> String? {
+        guard status(ofPath: path) == .approved else { return nil }
+        let parent = (originalPath(ofPath: path) as NSString).deletingLastPathComponent
+        if parent.isEmpty { return nil }
+        if let original, parent == (original as NSString).deletingLastPathComponent { return nil }
+        if let known = folders.first(where: { sameName($0, parent) }) { return known }
+        // Клип с известным прошлым переложили в Finder в новую папку: она тоже становится папкой для готового.
+        return original != nil && !parent.contains("/") ? parent : nil
+    }
+
+    static func sameName(_ a: String, _ b: String) -> Bool {
+        a.compare(b, options: [.caseInsensitive]) == .orderedSame
+    }
+
+    /// Проверить имя новой папки. Только одно имя, без вложенности: папки для готового лежат прямо в «Одобрено».
+    static func folderName(_ text: String) throws -> String {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        if name.isEmpty { throw ArchiveError("Напишите имя папки.") }
+        if name.hasPrefix(".") { throw ArchiveError("Имя не может начинаться с точки: macOS скроет такую папку.") }
+        if name.contains(where: { "/:\\".contains($0) || $0.isNewline }) || name.unicodeScalars.contains(where: { $0.value < 0x20 }) {
+            throw ArchiveError("В имени нельзя использовать / : \\")
+        }
+        if name.utf8.count > 200 { throw ArchiveError("Слишком длинное имя.") }
+        return name
     }
 
     // MARK: Поиск файлов
@@ -99,7 +130,7 @@ struct Archive {
 
     /// Свести манифест с тем, что реально лежит на диске: новые файлы добавить, перенесённые вручную найти,
     /// исчезнувшие пометить. Записи не выбрасываются.
-    static func reconcile(_ clips: [Clip], with files: [ScannedFile]) -> [Clip] {
+    static func reconcile(_ clips: [Clip], with files: [ScannedFile], folders: [String] = []) -> [Clip] {
         var free = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
         var result = clips
         var lost: [Int] = []
@@ -120,14 +151,21 @@ struct Archive {
             adopted.insert(i)
             free.removeValue(forKey: file.path)
             result[i].path = file.path
+            let before = result[i].status
             result[i].status = status(ofPath: file.path)
             result[i].missing = nil
-            if result[i].status == .new { result[i].originalPath = file.path }
+            if result[i].status == .new {
+                result[i].originalPath = file.path
+                // Вернули руками из «Одобрено»: само обратно не поедет.
+                if before != .new, !result[i].segments.isEmpty { result[i].held = true }
+            }
+            result[i].folder = folder(ofPath: file.path, original: result[i].originalPath, folders: folders)
         }
 
-        // Сначала три известных места (перенос успел пройти, а манифест сохраниться не успел).
+        // Сначала все известные места (перенос успел пройти, а манифест сохраниться не успел).
         for i in lost {
             let places = Status.allCases.map { path(for: result[i].originalPath, status: $0) }
+                + folders.map { path(for: result[i].originalPath, status: .approved, folder: $0) }
             if let file = places.lazy.compactMap({ free[$0] }).first(where: { $0.size == result[i].fileSize }) {
                 adopt(i, file)
             }
@@ -146,16 +184,28 @@ struct Archive {
         }
 
         for file in free.values {
+            // Папка для готового не часть исходной структуры, поэтому в исходный путь не попадает.
+            let folder = folder(ofPath: file.path, original: nil, folders: folders)
             result.append(Clip(
-                path: file.path, originalPath: originalPath(ofPath: file.path), kind: file.kind,
-                status: status(ofPath: file.path), fileSize: file.size
+                path: file.path,
+                originalPath: folder == nil ? originalPath(ofPath: file.path) : (file.path as NSString).lastPathComponent,
+                kind: file.kind, status: status(ofPath: file.path), folder: folder, fileSize: file.size
             ))
         }
         return sorted(result)
     }
 
+    /// Порядок дерева папок: сначала файлы самой папки, затем её подпапки.
     static func sorted(_ clips: [Clip]) -> [Clip] {
-        clips.sorted { $0.originalPath.localizedStandardCompare($1.originalPath) == .orderedAscending }
+        clips.map { ($0, $0.originalPath.components(separatedBy: "/")) }.sorted { a, b in
+            for i in 0..<min(a.1.count, b.1.count) {
+                let aIsFile = i == a.1.count - 1, bIsFile = i == b.1.count - 1
+                if aIsFile != bIsFile { return aIsFile }
+                let order = a.1[i].localizedStandardCompare(b.1[i])
+                if order != .orderedSame { return order == .orderedAscending }
+            }
+            return a.0.path < b.0.path
+        }.map(\.0)
     }
 
     // MARK: Перенос
@@ -200,6 +250,11 @@ struct Archive {
         let stem = (ns.lastPathComponent as NSString).deletingPathExtension
         let folderURL = folder.isEmpty ? root : root.appending(path: folder, directoryHint: .isDirectory)
         try fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        // Подпапка может оказаться ссылкой наружу. Исходники за пределы архива не уезжают.
+        let home = root.resolvingSymlinksInPath().path, place = folderURL.resolvingSymlinksInPath().path
+        guard place == home || place.hasPrefix(home == "/" ? home : home + "/") else {
+            throw ArchiveError("«\(folder)» ведёт за пределы архива, переносить туда нельзя.")
+        }
 
         for attempt in 1...999 {
             let newStem = attempt == 1 ? stem : "\(stem) (\(attempt))"
@@ -268,12 +323,12 @@ struct Archive {
         }
     }
 
-    func save(_ clips: [Clip]) throws {
+    func save(_ clips: [Clip], folders: [String] = []) throws {
         try FileManager.default.createDirectory(at: serviceURL, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(Manifest(clips: clips)).write(to: manifestURL, options: .atomic)
-        try Data(ManifestMarkdown.render(clips).utf8).write(to: markdownURL, options: .atomic)
+        try encoder.encode(Manifest(folders: folders, clips: clips)).write(to: manifestURL, options: .atomic)
+        try Data(ManifestMarkdown.render(clips, folders: folders).utf8).write(to: markdownURL, options: .atomic)
     }
 }

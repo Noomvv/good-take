@@ -27,7 +27,7 @@ struct OtborApp: App {
             ContentView(library: library, player: player, claude: claude, showClaude: $showClaude)
                 .frame(minWidth: 1220, minHeight: 700)
                 .onAppear {
-                    delegate.onQuit = { library.flush(); claude.stop() }
+                    delegate.onQuit = { library.close(); claude.stop() }
                     keys.install(library: library, player: player)
                     if let path = ProcessInfo.processInfo.environment["OTBOR_OPEN"] {
                         library.open(URL(filePath: path, directoryHint: .isDirectory))

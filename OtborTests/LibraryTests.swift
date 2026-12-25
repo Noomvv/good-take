@@ -87,7 +87,7 @@ struct LibraryTests {
         for name in ["2.mov", "3.mov"] { try FileManager.default.copyItem(at: t.archive.url("1.mov"), to: t.archive.url(name)) }
         let library = try await open(t)
         let player = PlayerModel()
-        func press(_ code: UInt16, isRepeat: Bool = false) { _ = KeyRouter.perform(code, isRepeat: isRepeat, library, player) }
+        func press(_ code: UInt16, isRepeat: Bool = false) { _ = KeyRouter.perform(code, [], isRepeat: isRepeat, library, player) }
 
         player.load(t.archive.url("1.mov"), autoplay: false)
         press(34)
@@ -104,5 +104,100 @@ struct LibraryTests {
         #expect(t.exists("Удалить/2.mov") && t.exists("3.mov"))
         #expect(!KeyRouter.perform(6, .command, library, player))
         try await wait { library.framesInWork == 0 }
+    }
+
+    private func press(_ code: UInt16, _ library: Library, _ player: PlayerModel) { _ = KeyRouter.perform(code, [], library, player) }
+
+    private func movies(_ names: [String]) async throws -> TempArchive {
+        let t = try TempArchive([:])
+        try await TestMovie.write(to: t.archive.url("m.mov"), seconds: 2, fps: 25)
+        for name in names {
+            let url = t.archive.url(name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: t.archive.url("m.mov"), to: url)
+        }
+        try FileManager.default.removeItem(at: t.archive.url("m.mov"))
+        return t
+    }
+
+    private func mark(_ library: Library) { library.setIn(0.2); library.setOut(1); library.saveSegment(at: 1) }
+
+    @Test func foldersByDigitAndExactUndo() async throws {
+        let t = try TempArchive(["д/a.mov": "1", "е/a.mov": "22", "я/z.mov": "333"])
+        let library = try await open(t)
+        let player = PlayerModel()
+        #expect(library.addFolder("Закат") == "Закат" && library.addFolder("закат") == "Закат")
+        library.addFolder("Дрон")
+        #expect(library.folders == ["Закат", "Дрон"])
+        press(18, library, player)
+        press(18, library, player)
+        #expect(t.read("Одобрено/Закат/a.mov") == "1" && t.read("Одобрено/Закат/a (2).mov") == "22")
+        #expect(library.count(inFolder: "Закат") == 2)
+
+        // Второй из тёзок уходит в другую папку и возвращается под прежним именем.
+        library.filter = .approved
+        library.selectedID = library.clips.first { $0.originalPath == "е/a.mov" }?.id
+        press(19, library, player)
+        #expect(t.read("Одобрено/Дрон/a.mov") == "22")
+        library.undo()
+        #expect(t.read("Одобрено/Закат/a (2).mov") == "22" && library.selected?.folder == "Закат")
+        library.undo()
+        #expect(t.read("е/a.mov") == "22" && library.selected?.status == .new)
+        library.redo()
+        library.redo()
+        #expect(t.read("Одобрено/Дрон/a.mov") == "22" && library.selected?.folder == "Дрон")
+        press(23, library, player)
+        #expect(library.notice?.text.contains("цифрой 5") == true)
+
+        let again = try await open(t)
+        #expect(again.folders == ["Закат", "Дрон"] && again.count(inFolder: "Закат") == 1 && again.count(.new) == 1)
+        library.removeFolder("Дрон")
+        #expect(library.folders.count == 2)
+    }
+
+    @Test func leavingMarkedClipApprovesIt() async throws {
+        let t = try await movies(["1.mov", "2.mov", "3.mov", "4.mov"])
+        let library = try await open(t)
+        library.selectNeighbour(1)
+        #expect(t.exists("1.mov") && library.selected?.name == "2.mov")
+        mark(library)
+        library.selectNeighbour(1)
+        #expect(t.exists("Одобрено/2.mov") && library.selected?.name == "3.mov")
+
+        // После отмены сам не переезжает, пока отрезки не тронут.
+        library.undo()
+        #expect(t.exists("2.mov") && library.selected?.segments.count == 1)
+        library.selectNeighbour(1)
+        #expect(t.exists("2.mov") && library.selected?.name == "3.mov")
+        library.selectNeighbour(-1)
+        mark(library)
+        library.filter = .approved
+        #expect(t.exists("Одобрено/2.mov"))
+
+        // Начало и конец без Enter тоже не пропадают.
+        library.filter = .new
+        library.selectedID = library.clips.first { $0.name == "4.mov" }?.id
+        library.setIn(0.4)
+        library.setOut(1)
+        library.selectNeighbour(1)
+        #expect(t.exists("Одобрено/4.mov") && library.selected?.name == "3.mov")
+        mark(library)
+        library.close()
+        #expect(t.exists("Одобрено/3.mov") && t.exists("1.mov"))
+        #expect(try t.archive.load().clips.count { $0.status == .approved } == 3)
+        try await wait { library.framesInWork == 0 }
+    }
+
+    @Test func rejectBeatsSegments() async throws {
+        let t = try await movies(["1.mov", "2.mov"])
+        let library = try await open(t)
+        mark(library)
+        library.reject()
+        #expect(t.exists("Удалить/1.mov") && !t.exists("Одобрено") && library.selected?.name == "2.mov")
+        library.undo()
+        #expect(library.selected?.segments.count == 1 && library.selected?.held == true)
+        library.open(t.archive.root)
+        #expect(t.exists("1.mov"))
+        try await wait { library.framesInWork == 0 && !library.isScanning }
     }
 }

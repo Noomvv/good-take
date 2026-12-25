@@ -147,3 +147,66 @@ struct TimeTests {
         #expect(URL(string: src ?? "")?.path == "/Volumes/Мой диск/Одобрено/R&D \"1\".mov")
     }
 }
+
+struct FolderTests {
+    @Test func destinationFolderIsNotSourceFolder() throws {
+        let t = try TempArchive(["Одобрено/Закат/a.mov": "1", "Одобрено/день 1/b.mov": "22"])
+        let clips = Archive.reconcile([], with: try t.archive.scan(), folders: ["Закат"])
+        let a = try #require(clips.first { $0.name == "a.mov" }), b = try #require(clips.first { $0.name == "b.mov" })
+        #expect(a.folder == "Закат" && a.originalPath == "a.mov" && a.status == .approved)
+        #expect(b.folder == nil && b.originalPath == "день 1/b.mov")
+    }
+
+    @Test func movedInFinderKeepsOriginAndFindsFolder() {
+        let clip = Clip(path: "Одобрено/д/a.mov", originalPath: "д/a.mov", kind: .video, status: .approved, fileSize: 10)
+        var marked = Clip(path: "Одобрено/b.mov", originalPath: "b.mov", kind: .video, status: .approved, fileSize: 20)
+        marked.segments = [Segment(start: 0, end: 1)]
+        let result = Archive.reconcile([clip, marked], with: [
+            ScannedFile(path: "Одобрено/Интро/a.mov", size: 10, kind: .video), ScannedFile(path: "b.mov", size: 20, kind: .video),
+        ])
+        let a = result.first { $0.id == clip.id }!, b = result.first { $0.id == marked.id }!
+        #expect(a.folder == "Интро" && a.originalPath == "д/a.mov")
+        #expect(b.status == .new && b.held == true)
+    }
+
+    @Test func crashAfterMoveIntoFolder() {
+        let clip = Clip(path: "д/a.mov", originalPath: "д/a.mov", kind: .video, fileSize: 10)
+        let twin = Clip(path: "е/a.mov", originalPath: "е/a.mov", kind: .video, fileSize: 10)
+        let result = Archive.reconcile([clip, twin], with: [
+            ScannedFile(path: "Одобрено/Закат/a.mov", size: 10, kind: .video), ScannedFile(path: "е/a.mov", size: 10, kind: .video),
+        ], folders: ["Закат"])
+        #expect(result.first { $0.id == clip.id }?.folder == "Закат" && result.count == 2)
+    }
+
+    @Test func names() throws {
+        #expect(try Archive.folderName("  Закат ") == "Закат")
+        for bad in ["", "  ", "a/b", "a:b", ".x", "..", "a\nb", String(repeating: "я", count: 101)] {
+            #expect(throws: ArchiveError.self) { try Archive.folderName(bad) }
+        }
+    }
+
+    @Test func linkOutsideArchiveIsRefused() throws {
+        let t = try TempArchive(["a.mov": "1"]), other = try TempArchive([:])
+        try FileManager.default.createDirectory(at: t.archive.url("Одобрено"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: t.archive.url("Одобрено/Чужая"), withDestinationURL: other.archive.root)
+        #expect(throws: ArchiveError.self) { try t.archive.move("a.mov", to: "Одобрено/Чужая/a.mov") }
+        #expect(t.exists("a.mov") && !other.exists("a.mov"))
+    }
+
+    @Test func treeOrderAndOldManifest() throws {
+        let paths = ["б/1.mov", "a.mov", "б/в/2.mov", "б/10.mov", "б/2.mov"]
+        let clips = Archive.sorted(paths.map { Clip(path: $0, originalPath: $0, kind: .video) })
+        #expect(clips.map(\.path) == ["a.mov", "б/1.mov", "б/2.mov", "б/10.mov", "б/в/2.mov"])
+        let old = #"{"version":1,"about":"","updatedAt":"2026-12-01T00:00:00Z","clips":[]}"#
+        let t = try TempArchive(["_Отбор/manifest.json": old])
+        #expect(try t.archive.load().folders == nil)
+    }
+
+    @Test func markdownGroups() {
+        var a = Clip(path: "Одобрено/Закат/a.mov", originalPath: "a.mov", kind: .video, status: .approved); a.folder = "Закат"
+        let b = Clip(path: "Одобрено/b.mov", originalPath: "b.mov", kind: .video, status: .approved)
+        let text = ManifestMarkdown.render([b, a], folders: ["Закат", "Пустая"])
+        #expect(text.contains("- Папка «Закат»: 1") && !text.contains("Пустая"))
+        #expect(text.range(of: "### Одобрено/Закат/a.mov")!.lowerBound < text.range(of: "### Одобрено/b.mov")!.lowerBound)
+    }
+}
