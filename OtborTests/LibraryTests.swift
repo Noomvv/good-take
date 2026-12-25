@@ -5,10 +5,11 @@ import Testing
 @MainActor @Suite(.serialized)
 struct LibraryTests {
     private func open(_ t: TempArchive) async throws -> Library {
-        let library = Library(defaults: UserDefaults(suiteName: "local.otbor.tests.volatile")!)
-        defer { UserDefaults.standard.removePersistentDomain(forName: "local.otbor.tests.volatile") }
+        let library = Library(defaults: UserDefaults(suiteName: "local.otbor.tests.library")!)
+        defer { UserDefaults.standard.removePersistentDomain(forName: "local.otbor.tests.library") }
         library.open(t.archive.root)
         try await wait { !library.isScanning && library.clips.allSatisfy { $0.playable != nil } }
+        library.start()
         return library
     }
 
@@ -199,5 +200,65 @@ struct LibraryTests {
         library.open(t.archive.root)
         #expect(t.exists("1.mov"))
         try await wait { library.framesInWork == 0 && !library.isScanning }
+    }
+
+    @Test func searchAndCreateFolder() async throws {
+        let t = try TempArchive(["1.mov": "1", "2.mov": "22", "3.mov": "333", "4.mov": "4444"])
+        let library = try await open(t)
+        let player = PlayerModel()
+        press(3, library, player)
+        #expect(library.folderQuery == "" && library.folderOptions.isEmpty)
+        library.folderQuery = "a/b"
+        #expect(library.folderProblem != nil && library.folderOptions.isEmpty)
+        library.folderQuery = "Закат"
+        #expect(library.folderOptions == [.create("Закат")])
+        press(36, library, player)
+        #expect(t.exists("Одобрено/Закат/1.mov") && library.folderQuery == nil && library.digit(of: "Закат") == 1)
+
+        library.folderQuery = "зак"
+        #expect(library.folderOptions == [.existing("Закат"), .create("зак")])
+        library.moveFolderChoice(1)
+        library.moveFolderChoice(1)
+        library.choose()
+        #expect(t.exists("Одобрено/зак/2.mov") && library.folders == ["Закат", "зак"])
+        library.folderQuery = "ЗАКАТ"
+        #expect(library.folderOptions == [.existing("Закат")])
+        press(53, library, player)
+        #expect(library.folderQuery == nil && library.selected?.name == "3.mov")
+
+        library.approve()
+        #expect(library.timelineClips(.all).map(\.name) == ["1.mov", "2.mov", "3.mov"])
+        #expect(library.timelineClips(.loose).map(\.name) == ["3.mov"])
+        #expect(library.timelineClips(.folder("зак")).map(\.name) == ["2.mov"])
+
+        #expect(!library.blackBackground)
+        press(11, library, player)
+        #expect(library.blackBackground)
+    }
+
+    @Test func structureScreenAndRecents() async throws {
+        let t = try TempArchive(["а/1.mov": "1", "а/б/2.mov": "22", "3.mov": "333"])
+        let suite = "local.otbor.tests.recents"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let library = Library(defaults: defaults), player = PlayerModel()
+        library.open(t.archive.root)
+        try await wait { !library.isScanning }
+        press(7, library, player)
+        #expect(!library.isStarted && t.exists("3.mov") && library.recent.first?.summary == "новая папка, 3 клипа")
+        press(36, library, player)
+        #expect(library.isStarted && library.count(.new) == 3)
+        library.reject()
+        #expect(library.tree.map(\.name) == ["Вне папок", "а"] && library.tree[1].left == 2 && library.tree[1].children.map(\.id) == ["а/б"])
+        #expect(library.tree[0].rejected == 1 && library.tree[0].left == 0)
+        library.filter = .rejected
+        #expect(library.tree.map(\.name) == ["Вне папок"])
+
+        let again = Library(defaults: defaults)
+        #expect(again.recent.first?.summary == "осталось 2 из 3")
+        #expect(RecentArchive(path: "/Volumes/НетТакогоДиска/Море").summary == "диск НетТакогоДиска не подключён")
+        again.open(t.archive.root)
+        #expect(again.isStarted)
+        try await wait { !again.isScanning }
     }
 }

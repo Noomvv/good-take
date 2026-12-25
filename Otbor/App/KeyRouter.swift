@@ -15,15 +15,29 @@ final class KeyRouter {
     static func handle(_ event: NSEvent, _ library: Library, _ player: PlayerModel) -> Bool {
         guard library.archive != nil, library.errorMessage == nil,
               let window = event.window, window.isKeyWindow, window.canBecomeMain, window.attachedSheet == nil, !(window is NSPanel),
-              !(window.firstResponder is NSText), !(window.firstResponder is TerminalView)
+              !(window.firstResponder is NSText) || chooseFolder(event, library), !(window.firstResponder is TerminalView)
         else { return false }
+        if window.firstResponder is NSText { return true }
         return perform(event.keyCode, event.modifierFlags, isRepeat: event.isARepeat, library, player)
+    }
+
+    /// В поле «В какую папку» стрелки вверх и вниз выбирают вариант.
+    private static func chooseFolder(_ event: NSEvent, _ library: Library) -> Bool {
+        guard library.folderFieldActive, library.folderQuery != nil, event.keyCode == 125 || event.keyCode == 126 else { return false }
+        library.moveFolderChoice(event.keyCode == 125 ? 1 : -1)
+        return true
     }
 
     /// Возвращает true, если клавиша принадлежит просмотрщику.
     static func perform(_ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags = [], isRepeat: Bool = false,
                         _ library: Library, _ player: PlayerModel) -> Bool {
         let flags = modifiers.intersection([.command, .control, .option, .shift])
+        guard library.isStarted else {
+            // Экран структуры: Enter начинает отбор.
+            guard flags.isEmpty, keyCode == 36 || keyCode == 76, !library.isScanning, !library.clips.isEmpty else { return false }
+            if !isRepeat { library.start() }
+            return true
+        }
         let clip = library.selected
         let duration = clip?.duration ?? 0
         let frame = clip?.frameSeconds ?? 0.04
@@ -56,7 +70,7 @@ final class KeyRouter {
         case 37: action = { if playable { player.shuttle(1, duration: duration) } }
         case 34: action = { library.setIn(player.time) }
         case 31: action = { library.setOut(player.time) }
-        case 36, 76: action = { if library.hasMarks { library.saveSegment(at: player.time) } else { library.approve() } }
+        case 36, 76: action = { if library.folderQuery != nil { library.choose() } else if library.hasMarks { library.saveSegment(at: player.time) } else { library.approve() } }
         case 7: action = { library.reject() }
         case 3: action = { if clip != nil { library.folderQuery = "" } }
         case 11: action = { library.blackBackground.toggle() }

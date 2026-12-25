@@ -25,7 +25,7 @@ final class TerminalView: NSView, NSTextInputClient {
     }
     private var selection: (from: Point, to: Point)?
 
-    static let background = NSColor(srgbRed: 0x12 / 255, green: 0x14 / 255, blue: 0x16 / 255, alpha: 1)
+    static let background = NSColor(srgbRed: 0x0C / 255, green: 0x0B / 255, blue: 0x0B / 255, alpha: 1)
     private static let foreground = NSColor(srgbRed: 0xE4 / 255, green: 0xE6 / 255, blue: 0xE8 / 255, alpha: 1)
 
     private static let palette: [NSColor] = {
@@ -93,7 +93,8 @@ final class TerminalView: NSView, NSTextInputClient {
     // MARK: Размер
 
     override var isFlipped: Bool { true }
-    override var isOpaque: Bool { true }
+    /// Фон прозрачный, под терминалом видно стекло панели.
+    override var isOpaque: Bool { false }
 
     var grid: (cols: Int, rows: Int) {
         (max(20, Int((bounds.width - inset * 2) / cell.width)), max(4, Int((bounds.height - inset * 2) / cell.height)))
@@ -138,8 +139,6 @@ final class TerminalView: NSView, NSTextInputClient {
 
     override func draw(_ dirty: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        Self.background.setFill()
-        bounds.fill()
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
 
         let focused = window?.firstResponder === self

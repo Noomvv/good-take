@@ -20,12 +20,14 @@ struct OtborApp: App {
     @State private var claude = ClaudeSession()
     @State private var keys = KeyRouter()
     @State private var showClaude = false
+    @State private var searching = false
     @AppStorage("autoplay") private var autoplay = true
 
     var body: some Scene {
         Window("Отбор", id: "main") {
-            ContentView(library: library, player: player, claude: claude, showClaude: $showClaude)
-                .frame(minWidth: 1220, minHeight: 700)
+            ContentView(library: library, player: player, claude: claude, showClaude: $showClaude, searching: $searching)
+                .frame(minWidth: 1220, minHeight: 720)
+                .background(WindowChrome())
                 .onAppear {
                     delegate.onQuit = { library.close(); claude.stop() }
                     keys.install(library: library, player: player)
@@ -36,7 +38,7 @@ struct OtborApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in library.rescan() }
         }
         .defaultSize(width: 1440, height: 900)
-        .windowToolbarStyle(.unified)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Открыть папку…") { chooseFolder(library) }.keyboardShortcut("o")
@@ -56,14 +58,24 @@ struct OtborApp: App {
                 }.keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .toolbar) {
-                Toggle("Панель Claude", isOn: $showClaude).keyboardShortcut("j").disabled(library.archive == nil)
+                Toggle("Панель Claude", isOn: $showClaude).keyboardShortcut("j").disabled(!library.isStarted)
+                Toggle("Чёрный фон (B)", isOn: Binding(get: { library.blackBackground }, set: { library.blackBackground = $0 }))
+                Button("Поиск") { searching = true }.keyboardShortcut("f").disabled(!library.isStarted)
                 Toggle("Сразу включать клип", isOn: $autoplay)
             }
             CommandMenu("Клип") {
-                Button("Одобрить (Enter)") { library.approve() }
+                Button("Одобрить, как лежит (Enter)") { library.approve() }
+                Menu("Одобрить в папку") {
+                    ForEach(library.folders, id: \.self) { name in
+                        Button(library.digit(of: name).map { "\(name) (\($0))" } ?? name) { library.place(in: name) }
+                    }
+                    Divider()
+                    Button("Другая или новая… (F)") { library.folderQuery = "" }
+                }
                 Button("В брак (X)") { library.reject() }
                 Button("Вернуть в новые") { library.returnToNew() }.disabled(library.selected?.status ?? .new == .new)
                 Divider()
+                Text("Клип с отрезками одобряется сам, когда вы уходите к другому")
                 Text("I, O: начало и конец отрезка")
                 Text("J, K, L: назад, пауза, вперёд")
                 Text("Запятая и точка: шаг на кадр")
@@ -85,4 +97,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var onQuit: () -> Void = {}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { onQuit() }
+}
+
+/// Светофор стоит внутри левой панели, как в макете, а не в самом углу окна.
+struct WindowChrome: NSViewRepresentable {
+    final class Probe: NSView {
+        private var tokens: [NSObjectProtocol] = []
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            tokens.forEach(NotificationCenter.default.removeObserver)
+            tokens = []
+            guard let window else { return }
+            window.backgroundColor = .black
+            for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification, NSWindow.didBecomeKeyNotification,
+                         NSWindow.didResignKeyNotification, NSWindow.didExitFullScreenNotification] {
+                tokens.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.placeButtons() }
+                })
+            }
+            placeButtons()
+            DispatchQueue.main.async { [weak self] in self?.placeButtons() }
+        }
+
+        private func placeButtons() {
+            guard let window, !window.styleMask.contains(.fullScreen),
+                  let close = window.standardWindowButton(.closeButton), let bar = close.superview, let container = bar.superview else { return }
+            let height = close.frame.height + 2 * 28
+            container.frame = CGRect(x: container.frame.minX, y: window.frame.height - height, width: container.frame.width, height: height)
+            for (i, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
+                window.standardWindowButton(kind)?.setFrameOrigin(CGPoint(x: 30 + CGFloat(i) * 22, y: (bar.frame.height - close.frame.height) / 2))
+            }
+        }
+    }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
 }

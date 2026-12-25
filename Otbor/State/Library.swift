@@ -6,6 +6,8 @@ struct Notice: Equatable, Identifiable {
     let id = UUID()
     var text: String
     var tone: Tone = .neutral
+    /// Показать кнопку «Вернуть».
+    var undoable = false
 }
 
 /// Состояние открытого архива: клипы, выбор, решения, отмена, фоновые задачи.
@@ -17,7 +19,9 @@ final class Library {
     private(set) var folders: [String] = []
     private(set) var isScanning = false
     private(set) var framesInWork = 0
-    private(set) var recent: [URL] = []
+    private(set) var recent: [RecentArchive] = []
+    /// false: показан экран структуры папки, отбор ещё не начали.
+    private(set) var isStarted = false
 
     var filter: Status = .new { didSet { if filter != oldValue { keepSelectionVisible() } } }
     var search = "" { didSet { if search != oldValue { keepSelectionVisible() } } }
@@ -36,7 +40,10 @@ final class Library {
     var errorMessage: String?
     var notice: Notice?
     /// Текст в поле «В какую папку». nil: поле закрыто.
-    var folderQuery: String?
+    var folderQuery: String? { didSet { if folderQuery != oldValue { folderChoice = 0 } } }
+    private(set) var folderChoice = 0
+    /// Курсор стоит в поле папки: стрелки выбирают вариант, а не клип.
+    @ObservationIgnored var folderFieldActive = false
     /// Чёрный фон вместо размытого кадра, запоминается.
     var blackBackground: Bool { didSet { defaults.set(blackBackground, forKey: "blackBackground") } }
     /// Куда только что положили клип, чтобы отметить это на карточке папки.
@@ -60,14 +67,16 @@ final class Library {
     @ObservationIgnored private var frameTask: Task<Void, Never>?
     @ObservationIgnored private var frameQueue: [Clip.ID] = []
 
-    private static let recentKey = "recentFolders"
+    private static let recentKey = "recentArchives"
 
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         blackBackground = defaults.bool(forKey: "blackBackground")
-        recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).map { URL(filePath: $0, directoryHint: .isDirectory) }
+        if let data = defaults.data(forKey: Self.recentKey), let list = try? JSONDecoder().decode([RecentArchive].self, from: data) {
+            recent = list
+        }
     }
 
     // MARK: Выборка
@@ -133,17 +142,43 @@ final class Library {
             self.archive = archive
             clips = manifest.clips
             folders = manifest.folders ?? []
-            remember(url)
+            isStarted = clips.contains { $0.status != .new || !$0.segments.isEmpty }
+            remember()
             rescan(initial: true)
         } catch {
             self.archive = nil
+            isStarted = false
             errorMessage = error.localizedDescription
         }
     }
 
-    private func remember(_ url: URL) {
-        recent = Array(([url] + recent.filter { $0.path != url.path }).prefix(6))
-        defaults.set(recent.map(\.path), forKey: Self.recentKey)
+    /// Начать отбор с экрана структуры.
+    func start() {
+        guard archive != nil else { return }
+        isStarted = true
+        keepSelectionVisible()
+    }
+
+    private func remember() {
+        guard let archive else { return }
+        let path = archive.root.path
+        var item = recent.first { $0.path == path } ?? RecentArchive(path: path)
+        let present = clips.filter { !$0.isMissing }
+        if !present.isEmpty {
+            item.total = present.count
+            item.left = count(.new)
+            item.approved = count(.approved)
+            item.rejected = count(.rejected)
+            item.begun = item.left < item.total || present.contains { !$0.segments.isEmpty }
+            item.cover = (present.first { $0.status == .approved && $0.kind != .audio } ?? present.first { $0.kind != .audio && $0.status != .rejected })?.path
+        }
+        recent = Array(([item] + recent.filter { $0.path != path }).prefix(8))
+        defaults.set(try? JSONEncoder().encode(recent), forKey: Self.recentKey)
+    }
+
+    func forget(_ item: RecentArchive) {
+        recent.removeAll { $0 == item }
+        defaults.set(try? JSONEncoder().encode(recent), forKey: Self.recentKey)
     }
 
     func rescan(initial: Bool = false) {
@@ -167,6 +202,7 @@ final class Library {
                 }
                 if initial, visible.isEmpty, count(.approved) > 0 { filter = .approved } else if initial { filter = .new }
                 keepSelectionVisible()
+                remember()
                 probeMissing()
                 for clip in clips where needsFrames(clip) { queueFrames(clip.id) }
             case .failure(let error):
@@ -205,6 +241,50 @@ final class Library {
         guard count(inFolder: name) == 0 else { return }
         folders.removeAll { $0 == name }
         saveNow()
+    }
+
+    /// Подходящие папки и предложение создать новую. Enter выбирает `folderChoice`.
+    var folderOptions: [FolderOption] {
+        guard let query = folderQuery else { return [] }
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return folders.map { .existing($0) } }
+        let matches = folders.filter { $0.localizedCaseInsensitiveContains(text) }
+        let exact = folders.first { Archive.sameName($0, text.precomposedStringWithCanonicalMapping) }
+        let known = ([exact].compactMap { $0 } + matches.filter { $0 != exact }).map { FolderOption.existing($0) }
+        guard exact == nil, let name = try? Archive.folderName(text) else { return known }
+        return known + [.create(name)]
+    }
+
+    /// Почему имя не подходит.
+    var folderProblem: String? {
+        guard let query = folderQuery, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, folderOptions.isEmpty else { return nil }
+        do { _ = try Archive.folderName(query); return nil } catch { return error.localizedDescription }
+    }
+
+    func moveFolderChoice(_ step: Int) {
+        folderChoice = min(max(0, folderChoice + step), max(0, folderOptions.count - 1))
+    }
+
+    /// Положить клип в выбранный вариант. Новая папка сразу получает следующую цифру.
+    func choose(_ option: FolderOption? = nil) {
+        let options = folderOptions
+        guard let option = option ?? (options.indices.contains(folderChoice) ? options[folderChoice] : nil) else { return }
+        guard let name = addFolder(option.name) else { return }
+        folderQuery = nil
+        place(in: name)
+    }
+
+    /// Левая панель для текущей вкладки.
+    var tree: [FolderNode] {
+        let list = visible
+        return filter == .approved
+            ? FolderNode.destinations(ManifestMarkdown.group(list, folders), folders: folders, keepAll: search.isEmpty)
+            : FolderNode.sources(clips, visible: list, keepAll: filter == .new && search.isEmpty)
+    }
+
+    /// Папка, в которой левая панель показывает этот клип.
+    func treeID(of clip: Clip) -> String {
+        clip.status == .approved ? clip.folder.map { "/" + $0 } ?? "" : (clip.originalPath as NSString).deletingLastPathComponent
     }
 
     // MARK: Решения
@@ -273,8 +353,8 @@ final class Library {
         store(after)
         push(Change(title: title, before: clip, after: after))
         notice = switch status {
-        case .approved: Notice(text: "\(clip.name) теперь в «\(folder ?? Archive.approvedFolder)»", tone: .approve)
-        case .rejected: Notice(text: "\(clip.name) теперь в «\(Archive.rejectedFolder)»", tone: .reject)
+        case .approved: Notice(text: "\(clip.name) теперь в «\(folder ?? Archive.approvedFolder)»", tone: .approve, undoable: true)
+        case .rejected: Notice(text: "\(clip.name) теперь в «\(Archive.rejectedFolder)»", tone: .reject, undoable: true)
         case .new: Notice(text: "\(clip.name) снова среди новых")
         }
         lastPlaced = status == .approved ? Placed(folder: folder) : nil
@@ -482,6 +562,7 @@ final class Library {
         guard let archive, touched else { return }
         do {
             try archive.save(clips, folders: folders)
+            remember()
         } catch {
             errorMessage = "Разметка не сохранилась: \(error.localizedDescription)"
         }
@@ -573,13 +654,7 @@ final class Library {
         case .loose: "без папки"
         case .folder(let name): name
         }
-        let chosen = ManifestMarkdown.group(clips.filter { $0.status == .approved }, folders).filter {
-            switch scope {
-            case .all: true
-            case .loose: $0.folder == nil
-            case .folder(let name): $0.folder == name
-            }
-        }.flatMap(\.clips)
+        let chosen = timelineClips(scope)
         let target = archive.timelineURL(group)
         let name = archive.root.lastPathComponent + (group.map { ", \($0)" } ?? "")
         let result = FCPXML.make(chosen, root: archive.root, name: name)
@@ -599,6 +674,17 @@ final class Library {
         } catch {
             errorMessage = "Не удалось записать таймлайн: \(error.localizedDescription)"
         }
+    }
+
+    /// Порядок в таймлайне тот же, что в «Годных»: по папкам.
+    func timelineClips(_ scope: TimelineScope) -> [Clip] {
+        ManifestMarkdown.group(clips.filter { $0.status == .approved && !$0.isMissing }, folders).filter {
+            switch scope {
+            case .all: true
+            case .loose: $0.folder == nil
+            case .folder(let name): $0.folder == name
+            }
+        }.flatMap(\.clips)
     }
 
     func revealSelected() {

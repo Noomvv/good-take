@@ -20,43 +20,45 @@ struct Timeline: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width, height = geo.size.height
+            let marked = !clip.segments.isEmpty || library.hasMarks
             ZStack(alignment: .topLeading) {
-                HStack(spacing: 1) {
-                    ForEach(0..<max(1, frames.count), id: \.self) { i in
-                        // Картинка в overlay: так её пропорции не раздвигают ячейку.
-                        Theme.raised
-                            .overlay {
-                                if i < frames.count, let image = frames[i] {
-                                    Image(decorative: image, scale: 1).resizable().scaledToFill()
-                                }
-                            }
-                            .clipped()
-                    }
-                }
-                .frame(width: width, height: height)
-                .opacity(clip.segments.isEmpty && !library.hasMarks ? 0.85 : 0.38)
-                .clipShape(.rect(cornerRadius: 8))
+                strip(width, height).brightness(marked ? -0.05 : 0).opacity(marked ? 0.42 : 1)
+                    .background(.black.opacity(0.5))
+                    .clipShape(.rect(cornerRadius: 10, style: .continuous))
 
-                ForEach(clip.segments) { segment in
+                // Те же кадры в полную яркость, но только внутри отрезков.
+                strip(width, height)
+                    .mask(alignment: .topLeading) {
+                        ZStack(alignment: .topLeading) {
+                            ForEach(clip.segments) { segment in
+                                let range = shown(segment)
+                                Rectangle().frame(width: max(3, (range.end - range.start) / duration * width), height: height)
+                                    .offset(x: range.start / duration * width)
+                            }
+                            if library.hasMarks {
+                                Rectangle().frame(width: max(3, (draft.end - draft.start) / duration * width), height: height)
+                                    .offset(x: draft.start / duration * width)
+                            }
+                        }
+                    }
+
+                ForEach(Array(clip.segments.enumerated()), id: \.element.id) { i, segment in
                     let range = shown(segment)
-                    let selected = segment.id == library.selectedSegmentID
-                    SegmentBox(color: Theme.approve, handles: selected, strong: selected)
-                        .frame(width: max(3, (range.end - range.start) / duration * width), height: height)
-                        .offset(x: range.start / duration * width)
+                    SegmentBox(color: Theme.approve, number: i + 1, handles: segment.id == library.selectedSegmentID)
+                        .frame(width: max(6, (range.end - range.start) / duration * width) + 4, height: height + 6)
+                        .offset(x: range.start / duration * width - 2, y: -3)
                 }
 
                 if library.hasMarks {
-                    let start = library.markIn ?? 0
-                    let end = library.markOut ?? max(start, player.time)
-                    SegmentBox(color: Theme.mark, handles: false, strong: true)
-                        .frame(width: max(3, (end - start) / duration * width), height: height)
-                        .offset(x: start / duration * width)
+                    SegmentBox(color: Theme.mark, number: nil, handles: false)
+                        .frame(width: max(6, (draft.end - draft.start) / duration * width) + 4, height: height + 6)
+                        .offset(x: draft.start / duration * width - 2, y: -3)
                 }
 
                 Capsule().fill(.white)
-                    .frame(width: 2.5, height: height + 10)
+                    .frame(width: 3, height: height + 16)
                     .shadow(color: .black.opacity(0.6), radius: 2)
-                    .offset(x: min(1, player.time / duration) * width - 1.25, y: -5)
+                    .offset(x: min(1, player.time / duration) * width - 1.5, y: -8)
             }
             .contentShape(.rect)
             .gesture(
@@ -66,7 +68,7 @@ struct Timeline: View {
             )
             .task(id: "\(clip.id)|\(clip.duration ?? 0)|\(Int(width / 90))") { await loadFrames(count: max(4, Int(width / 90))) }
         }
-        .frame(height: 58)
+        .frame(height: 78)
         .accessibilityElement()
         .accessibilityLabel("Лента клипа")
         .accessibilityValue("\(Timecode.short(player.time)) из \(Timecode.short(duration)), отмечено: \(clip.segments.count)")
@@ -74,6 +76,30 @@ struct Timeline: View {
             let step = direction == .increment ? 1.0 : -1.0
             player.seek(min(max(0, player.time + step), duration))
         }
+    }
+
+    private var draft: (start: Double, end: Double) {
+        let start = library.markIn ?? 0
+        return (start, library.markOut ?? max(start, player.time))
+    }
+
+    private func strip(_ width: CGFloat, _ height: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ForEach(0..<max(1, frames.count), id: \.self) { i in
+                // Картинка в overlay: так её пропорции не раздвигают ячейку.
+                Color.white.opacity(0.1)
+                    .overlay {
+                        if i < frames.count, let image = frames[i] {
+                            Image(decorative: image, scale: 1).resizable().scaledToFill()
+                        } else if clip.kind == .audio {
+                            Image(systemName: "waveform").foregroundStyle(.white.opacity(0.5))
+                        }
+                    }
+                    .clipped()
+            }
+        }
+        .frame(width: width, height: height)
+        .clipShape(.rect(cornerRadius: 10, style: .continuous))
     }
 
     private func shown(_ s: Segment) -> (start: Double, end: Double) {
@@ -129,19 +155,24 @@ struct Timeline: View {
 
 private struct SegmentBox: View {
     var color: Color
+    var number: Int?
     var handles: Bool
-    var strong: Bool
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 6)
-            .fill(color.opacity(strong ? 0.34 : 0.22))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(color, lineWidth: strong ? 2 : 1.2))
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+            .strokeBorder(color, lineWidth: 3)
+            .overlay(alignment: .topLeading) {
+                if let number {
+                    Text("\(number)").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.onApprove)
+                        .frame(width: 18, height: 18).background(color, in: .circle).padding(7)
+                }
+            }
             .overlay {
                 if handles {
                     HStack {
-                        Capsule().fill(color).frame(width: 5, height: 26)
+                        Capsule().fill(color).frame(width: 7, height: 34)
                         Spacer(minLength: 0)
-                        Capsule().fill(color).frame(width: 5, height: 26)
+                        Capsule().fill(color).frame(width: 7, height: 34)
                     }
                     .padding(.horizontal, -2)
                 }
