@@ -1,0 +1,279 @@
+import Foundation
+import UniformTypeIdentifiers
+
+struct ScannedFile: Equatable {
+    var path: String
+    var size: Int64
+    var kind: MediaKind
+}
+
+struct ArchiveError: LocalizedError {
+    var message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+/// Работа с папкой архива на диске. Ничего не удаляет и не копирует: исходники только переименовываются внутри папки.
+struct Archive {
+    static let approvedFolder = "Одобрено"
+    static let rejectedFolder = "Удалить"
+    static let serviceFolder = "_Отбор"
+
+    let root: URL
+
+    var serviceURL: URL { root.appending(path: Archive.serviceFolder, directoryHint: .isDirectory) }
+    var manifestURL: URL { serviceURL.appending(path: "manifest.json") }
+    var markdownURL: URL { serviceURL.appending(path: "МАНИФЕСТ.md") }
+    var timelineURL: URL { serviceURL.appending(path: "Одобренное.fcpxml") }
+
+    func url(_ relative: String) -> URL { root.appending(path: relative, directoryHint: .notDirectory) }
+
+    // MARK: Пути
+
+    static func status(ofPath path: String) -> Status {
+        if path.hasPrefix(approvedFolder + "/") { return .approved }
+        if path.hasPrefix(rejectedFolder + "/") { return .rejected }
+        return .new
+    }
+
+    static func originalPath(ofPath path: String) -> String {
+        for folder in [approvedFolder, rejectedFolder] where path.hasPrefix(folder + "/") {
+            return String(path.dropFirst(folder.count + 1))
+        }
+        return path
+    }
+
+    /// Подпапки сохраняются, чтобы одинаковые имена с разных карт не сталкивались.
+    static func path(for original: String, status: Status) -> String {
+        switch status {
+        case .new: original
+        case .approved: approvedFolder + "/" + original
+        case .rejected: rejectedFolder + "/" + original
+        }
+    }
+
+    // MARK: Поиск файлов
+
+    private static let extraVideo: Set<String> = [
+        "mov", "mp4", "m4v", "mkv", "webm", "avi", "mxf", "wmv", "flv", "braw", "r3d", "insv", "360",
+        "mts", "m2ts", "mpg", "mpeg", "vob", "ogv", "3gp", "crm",
+    ]
+    private static let ignored: Set<String> = ["svg", "psd", "psb", "ai", "eps", "icns", "ico", "ts", "m3u", "m3u8", "mid", "midi"]
+
+    static func kind(forExtension ext: String) -> MediaKind? {
+        let ext = ext.lowercased()
+        if ext.isEmpty || ignored.contains(ext) { return nil }
+        if extraVideo.contains(ext) { return .video }
+        guard let type = UTType(filenameExtension: ext) else { return nil }
+        if type.conforms(to: .movie) { return .video }
+        if type.conforms(to: .image) { return .photo }
+        if type.conforms(to: .audio) { return .audio }
+        return nil
+    }
+
+    func scan() throws -> [ScannedFile] {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        var failure: Error?
+        guard let walker = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsPackageDescendants, .producesRelativePathURLs],
+            errorHandler: { url, error in
+                // Одна недоступная подпапка не мешает остальным, а вот недоступный корень это ошибка.
+                if url.standardizedFileURL.path == root.standardizedFileURL.path { failure = error }
+                return true
+            }
+        ) else { throw ArchiveError("Не удалось прочитать папку «\(root.lastPathComponent)».") }
+
+        var result: [ScannedFile] = []
+        for case let url as URL in walker {
+            let path = url.relativePath
+            if path == Archive.serviceFolder { walker.skipDescendants(); continue }
+            guard let kind = Archive.kind(forExtension: url.pathExtension),
+                  let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true
+            else { continue }
+            result.append(ScannedFile(path: path, size: Int64(values.fileSize ?? 0), kind: kind))
+        }
+        if let failure { throw failure }
+        return result
+    }
+
+    /// Свести манифест с тем, что реально лежит на диске: новые файлы добавить, перенесённые вручную найти,
+    /// исчезнувшие пометить. Записи не выбрасываются.
+    static func reconcile(_ clips: [Clip], with files: [ScannedFile]) -> [Clip] {
+        var free = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        var result = clips
+        var lost: [Int] = []
+
+        for i in result.indices {
+            if let file = free.removeValue(forKey: result[i].path) {
+                result[i].fileSize = file.size
+                result[i].missing = nil
+                // Папка главнее записи: файл мог вернуться туда, пока приложение было закрыто.
+                result[i].status = status(ofPath: file.path)
+            } else {
+                lost.append(i)
+            }
+        }
+
+        var adopted: Set<Int> = []
+        func adopt(_ i: Int, _ file: ScannedFile) {
+            adopted.insert(i)
+            free.removeValue(forKey: file.path)
+            result[i].path = file.path
+            result[i].status = status(ofPath: file.path)
+            result[i].missing = nil
+            if result[i].status == .new { result[i].originalPath = file.path }
+        }
+
+        // Сначала три известных места (перенос успел пройти, а манифест сохраниться не успел).
+        for i in lost {
+            let places = Status.allCases.map { path(for: result[i].originalPath, status: $0) }
+            if let file = places.lazy.compactMap({ free[$0] }).first(where: { $0.size == result[i].fileSize }) {
+                adopt(i, file)
+            }
+        }
+        // Затем файл с тем же именем и размером, если он такой один.
+        struct Key: Hashable { var name: String; var size: Int64 }
+        let stillLost = lost.filter { !adopted.contains($0) }
+        let candidates = Dictionary(grouping: free.values) { Key(name: ($0.path as NSString).lastPathComponent, size: $0.size) }
+        let wanted = Dictionary(grouping: stillLost) { Key(name: result[$0].name, size: result[$0].fileSize) }
+        for (key, indexes) in wanted {
+            if indexes.count == 1, let found = candidates[key], found.count == 1 {
+                adopt(indexes[0], found[0])
+            } else {
+                for i in indexes { result[i].missing = true }
+            }
+        }
+
+        for file in free.values {
+            result.append(Clip(
+                path: file.path, originalPath: originalPath(ofPath: file.path), kind: file.kind,
+                status: status(ofPath: file.path), fileSize: file.size
+            ))
+        }
+        return sorted(result)
+    }
+
+    static func sorted(_ clips: [Clip]) -> [Clip] {
+        clips.sorted { $0.originalPath.localizedStandardCompare($1.originalPath) == .orderedAscending }
+    }
+
+    // MARK: Перенос
+
+    private static let sidecarExtensions: Set<String> = ["xmp", "aae", "thm", "lrf", "lrv", "srt", "xml"]
+
+    /// Спутники клипа (субтитры дрона, XMP, XML камеры) едут вместе с ним, если не общие с другим исходником.
+    private func sidecars(of path: String) -> [(path: String, suffix: String)] {
+        let ns = path as NSString
+        let folder = ns.deletingLastPathComponent
+        let name = ns.lastPathComponent
+        let stem = (name as NSString).deletingPathExtension
+        let folderURL = folder.isEmpty ? root : root.appending(path: folder, directoryHint: .isDirectory)
+        guard !stem.isEmpty, let names = try? FileManager.default.contentsOfDirectory(atPath: folderURL.path) else { return [] }
+
+        let shared = names.contains { other in
+            other != name && (other as NSString).deletingPathExtension == stem
+                && Archive.kind(forExtension: (other as NSString).pathExtension) != nil
+        }
+        if shared { return [] }
+        return names.compactMap { other in
+            let ext = (other as NSString).pathExtension.lowercased()
+            guard other != name, !other.hasPrefix("."), Archive.sidecarExtensions.contains(ext) else { return nil }
+            let otherStem = (other as NSString).deletingPathExtension
+            // Sony пишет C0001.MP4 и C0001M01.XML; встречается и C0001.MP4.xmp.
+            guard otherStem == stem || otherStem == name || (ext == "xml" && otherStem == stem + "M01") else { return nil }
+            return ((folder as NSString).appendingPathComponent(other), String(other.dropFirst(stem.count)))
+        }
+    }
+
+    /// Перенести исходник (и спутники) внутри архива. Возвращает итоговый путь: если место занято, к имени добавится номер.
+    func move(_ from: String, to wanted: String) throws -> String {
+        guard from != wanted else { return from }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url(from).path) else {
+            throw ArchiveError("Файл «\((from as NSString).lastPathComponent)» не найден. Возможно, его перенесли или отключён диск.")
+        }
+        let extras = sidecars(of: from)
+        let ns = wanted as NSString
+        let folder = ns.deletingLastPathComponent
+        let ext = ns.pathExtension
+        let stem = (ns.lastPathComponent as NSString).deletingPathExtension
+        let folderURL = folder.isEmpty ? root : root.appending(path: folder, directoryHint: .isDirectory)
+        try fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        for attempt in 1...999 {
+            let newStem = attempt == 1 ? stem : "\(stem) (\(attempt))"
+            let target = (folder as NSString).appendingPathComponent(ext.isEmpty ? newStem : newStem + "." + ext)
+            let plan = [(from, target)] + extras.map { ($0.path, (folder as NSString).appendingPathComponent(newStem + $0.suffix)) }
+            if plan.contains(where: { fm.fileExists(atPath: url($0.1).path) }) { continue }
+
+            var done: [(String, String)] = []
+            do {
+                for step in plan {
+                    try rename(step.0, step.1)
+                    done.append(step)
+                }
+            } catch {
+                for step in done.reversed() { try? rename(step.1, step.0) }
+                throw error
+            }
+            removeEmptyFolders(from: from)
+            return target
+        }
+        throw ArchiveError("Не нашлось свободного имени для «\(ns.lastPathComponent)».")
+    }
+
+    /// Именно переименование: оно не копирует данные и никогда не затирает существующий файл.
+    private func rename(_ from: String, _ to: String) throws {
+        let a = url(from).path, b = url(to).path
+        if renamex_np(a, b, UInt32(RENAME_EXCL)) == 0 { return }
+        var code = errno
+        if code == ENOTSUP || code == EINVAL {
+            // exFAT и сетевые диски не знают RENAME_EXCL.
+            if FileManager.default.fileExists(atPath: b) { code = EEXIST } else if Darwin.rename(a, b) == 0 { return } else { code = errno }
+        }
+        let name = (from as NSString).lastPathComponent
+        switch code {
+        case EXDEV: throw ArchiveError("«\(name)» лежит на другом диске, чем папка архива. Копировать исходники приложение не станет.")
+        case EACCES, EPERM, EROFS: throw ArchiveError("Нет прав на перенос «\(name)».")
+        default: throw ArchiveError("Не удалось перенести «\(name)»: \(String(cString: strerror(code))).")
+        }
+    }
+
+    /// Убрать за собой пустые подпапки, но только внутри «Одобрено» и «Удалить». rmdir не тронет непустую папку.
+    private func removeEmptyFolders(from path: String) {
+        guard Archive.status(ofPath: path) != .new else { return }
+        var folder = (path as NSString).deletingLastPathComponent
+        while folder.contains("/") {
+            guard rmdir(url(folder).path) == 0 else { return }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+    }
+
+    // MARK: Манифест
+
+    func load() throws -> Manifest {
+        guard FileManager.default.fileExists(atPath: manifestURL.path) else { return Manifest() }
+        let data = try Data(contentsOf: manifestURL)
+        struct Header: Decodable { var version: Int }
+        if let header = try? JSONDecoder().decode(Header.self, from: data), header.version > Manifest.currentVersion {
+            throw ArchiveError("Разметка создана более новой версией приложения. Обновите «Отбор», чтобы её не испортить.")
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        do {
+            return try decoder.decode(Manifest.self, from: data)
+        } catch {
+            throw ArchiveError("Файл разметки повреждён: \(manifestURL.path). Приложение его не трогает. Исправьте или уберите файл и откройте папку снова.")
+        }
+    }
+
+    func save(_ clips: [Clip]) throws {
+        try FileManager.default.createDirectory(at: serviceURL, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(Manifest(clips: clips)).write(to: manifestURL, options: .atomic)
+        try Data(ManifestMarkdown.render(clips).utf8).write(to: markdownURL, options: .atomic)
+    }
+}
