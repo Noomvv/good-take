@@ -17,7 +17,6 @@ struct ContentView: View {
         }
         .foregroundStyle(Theme.text)
         .background(Theme.window)
-        .overlay(alignment: .bottom) { NoticeBanner(library: library) }
         .overlay {
             if dropTarget { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.approve, lineWidth: 3).padding(6).allowsHitTesting(false) }
         }
@@ -40,11 +39,12 @@ struct ContentView: View {
     private func workspace(_ archive: Archive) -> some View {
         HStack(spacing: 0) {
             Sidebar(library: library).frame(width: 290)
-            Divider().overlay(Theme.line)
+            Rectangle().fill(Theme.line).frame(width: 1)
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         Viewer(library: library, player: player)
+                            .overlay(alignment: .bottom) { NoticeBanner(library: library) }
                         if let clip = library.selected {
                             VStack(spacing: 12) {
                                 if clip.kind != .photo, clip.playable == true {
@@ -59,7 +59,7 @@ struct ContentView: View {
                     }
                     .frame(minWidth: 640)
                     if let clip = library.selected {
-                        Divider().overlay(Theme.line)
+                        Rectangle().fill(Theme.line).frame(width: 1)
                         Inspector(library: library, player: player, clip: clip).id(clip.id).frame(width: 280)
                     }
                 }
@@ -138,7 +138,7 @@ private struct Welcome: View {
                 .buttonStyle(DecisionButtonStyle(color: Theme.approve, filled: true))
             if !library.recent.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Недавние").font(.system(size: 12)).foregroundStyle(Theme.secondary).padding(.bottom, 2)
+                    Text("Недавние").font(.system(size: 12)).foregroundStyle(Theme.secondary).padding(.bottom, 2).padding(.leading, 9)
                     ForEach(library.recent, id: \.self) { url in
                         Button { library.open(url) } label: {
                             HStack(spacing: 8) {
@@ -177,7 +177,7 @@ private struct NoticeBanner: View {
                 .background(Theme.raised, in: .capsule)
                 .overlay(Capsule().strokeBorder(Theme.line))
                 .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-                .padding(.bottom, 150)
+                .padding(.bottom, 16)
                 .transition(.opacity)
                 .task(id: notice.id) {
                     try? await Task.sleep(for: .seconds(2.2))

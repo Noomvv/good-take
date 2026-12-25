@@ -1,6 +1,18 @@
 import SwiftUI
 
 @main
+enum Main {
+    static func main() {
+        // Под тестами приложение остаётся невидимым: ни окна, ни значка в Dock.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            NSApplication.shared.run()
+        } else {
+            OtborApp.main()
+        }
+    }
+}
+
 struct OtborApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var library = Library()

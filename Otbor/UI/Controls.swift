@@ -6,7 +6,16 @@ struct Controls: View {
     var clip: Clip
 
     var body: some View {
-        HStack(spacing: 14) {
+        // В узком окне подписи сокращаются, но кнопки остаются на месте.
+        ViewThatFits(in: .horizontal) {
+            row(compact: false)
+            row(compact: true)
+        }
+        .frame(height: 44)
+    }
+
+    private func row(compact: Bool) -> some View {
+        HStack(spacing: compact ? 8 : 14) {
             if clip.kind != .photo, clip.playable != false {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(Timecode.string(player.time, frameSeconds: clip.frameSeconds))
@@ -25,10 +34,10 @@ struct Controls: View {
                 }
 
                 HStack(spacing: 2) {
-                    Button { library.setIn(player.time) } label: { HStack(spacing: 6) { Text("Начало"); KeyCap(key: "I", color: Theme.mark) } }
-                        .buttonStyle(QuietButtonStyle(active: library.markIn != nil))
-                    Button { library.setOut(player.time) } label: { HStack(spacing: 6) { Text("Конец"); KeyCap(key: "O", color: Theme.mark) } }
-                        .buttonStyle(QuietButtonStyle(active: library.markOut != nil))
+                    Button { library.setIn(player.time) } label: { HStack(spacing: 6) { if !compact { Text("Начало") }; KeyCap(key: "I", color: Theme.mark) } }
+                        .buttonStyle(QuietButtonStyle(active: library.markIn != nil)).help("Начало отрезка").accessibilityLabel("Начало отрезка")
+                    Button { library.setOut(player.time) } label: { HStack(spacing: 6) { if !compact { Text("Конец") }; KeyCap(key: "O", color: Theme.mark) } }
+                        .buttonStyle(QuietButtonStyle(active: library.markOut != nil)).help("Конец отрезка").accessibilityLabel("Конец отрезка")
                 }
                 .disabled(!library.canMark)
                 .fixedSize()
@@ -37,7 +46,10 @@ struct Controls: View {
             Spacer(minLength: 0)
 
             if clip.status != .new {
-                Button("Вернуть в новые") { library.returnToNew() }.buttonStyle(QuietButtonStyle()).fixedSize()
+                Button { library.returnToNew() } label: {
+                    if compact { Image(systemName: "arrow.uturn.backward") } else { Text("Вернуть в новые") }
+                }
+                .buttonStyle(QuietButtonStyle()).fixedSize().help("Вернуть в новые").accessibilityLabel("Вернуть в новые")
             }
             if clip.status != .rejected {
                 Button { library.reject() } label: { HStack(spacing: 7) { Text("Брак"); KeyCap(key: "X", color: Theme.reject) } }
@@ -51,7 +63,6 @@ struct Controls: View {
                     .buttonStyle(DecisionButtonStyle(color: Theme.approve, filled: true)).fixedSize()
             }
         }
-        .frame(height: 44)
     }
 
     private var enter: some View { KeyCap(key: "Enter", color: .black.opacity(0.65)) }

@@ -44,8 +44,11 @@ final class Library {
 
     private static let recentKey = "recentFolders"
 
-    init() {
-        recent = (UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []).map { URL(filePath: $0, directoryHint: .isDirectory) }
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).map { URL(filePath: $0, directoryHint: .isDirectory) }
     }
 
     // MARK: Выборка
@@ -111,7 +114,7 @@ final class Library {
 
     private func remember(_ url: URL) {
         recent = Array(([url] + recent.filter { $0.path != url.path }).prefix(6))
-        UserDefaults.standard.set(recent.map(\.path), forKey: Self.recentKey)
+        defaults.set(recent.map(\.path), forKey: Self.recentKey)
     }
 
     func rescan(initial: Bool = false) {

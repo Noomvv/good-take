@@ -1,0 +1,149 @@
+import Foundation
+import Testing
+@testable import Otbor
+
+/// Временная папка-архив, убирается после теста.
+final class TempArchive {
+    let archive: Archive
+    init(_ files: [String: String]) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "otbor-\(UUID().uuidString)", directoryHint: .isDirectory)
+        archive = Archive(root: root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for (path, content) in files { try write(path, content) }
+    }
+    deinit { try? FileManager.default.removeItem(at: archive.root) }
+
+    func write(_ path: String, _ content: String) throws {
+        let url = archive.url(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: url)
+    }
+    func read(_ path: String) -> String? { try? String(contentsOf: archive.url(path), encoding: .utf8) }
+    func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: archive.url(path).path) }
+}
+
+struct ArchiveTests {
+    @Test func scanFindsMediaAndSkipsService() throws {
+        let t = try TempArchive([
+            "a.MP4": "1", "день 1/b.mkv": "2", "день 1/c.HEIC": "3", "notes.txt": "x", "s.wav": "4",
+            "_Отбор/кадры/x/00.jpg": "5", "Одобрено/d.mov": "6", ".hidden.mov": "7", "code.ts": "8",
+        ])
+        let files = try t.archive.scan()
+        #expect(Set(files.map(\.path)) == ["a.MP4", "день 1/b.mkv", "день 1/c.HEIC", "s.wav", "Одобрено/d.mov"])
+        let clips = Archive.reconcile([], with: files)
+        #expect(clips.first { $0.path == "Одобрено/d.mov" }?.status == .approved)
+        #expect(clips.first { $0.path == "Одобрено/d.mov" }?.originalPath == "d.mov")
+    }
+
+    @Test func moveKeepsSubfoldersAndCarriesSidecars() throws {
+        let t = try TempArchive(["д1/C1.MP4": "v", "д1/C1M01.XML": "m", "д1/C1.SRT": "s", "д1/C10.SRT": "чужой"])
+        let to = try t.archive.move("д1/C1.MP4", to: "Одобрено/д1/C1.MP4")
+        #expect(to == "Одобрено/д1/C1.MP4")
+        #expect(t.read("Одобрено/д1/C1.MP4") == "v")
+        #expect(t.exists("Одобрено/д1/C1M01.XML") && t.exists("Одобрено/д1/C1.SRT"))
+        #expect(t.exists("д1/C10.SRT") && !t.exists("д1/C1.MP4"))
+
+        #expect(try t.archive.move(to, to: "д1/C1.MP4") == "д1/C1.MP4")
+        #expect(t.exists("д1/C1.SRT") && t.exists("д1/C1M01.XML"))
+        #expect(!t.exists("Одобрено/д1"))
+    }
+
+    @Test func moveNeverOverwrites() throws {
+        let t = try TempArchive(["a.mov": "новый", "Удалить/a.mov": "старый"])
+        #expect(try t.archive.move("a.mov", to: "Удалить/a.mov") == "Удалить/a (2).mov")
+        #expect(t.read("Удалить/a.mov") == "старый")
+        #expect(t.read("Удалить/a (2).mov") == "новый")
+    }
+
+    @Test func sharedSidecarStaysUntilLastOwner() throws {
+        let t = try TempArchive(["i.CR3": "r", "i.JPG": "j", "i.xmp": "x"])
+        _ = try t.archive.move("i.CR3", to: "Одобрено/i.CR3")
+        #expect(t.exists("i.xmp"))
+        _ = try t.archive.move("i.JPG", to: "Одобрено/i.JPG")
+        #expect(t.exists("Одобрено/i.xmp"))
+    }
+
+    @Test func movingMissingFileThrows() throws {
+        let t = try TempArchive([:])
+        #expect(throws: ArchiveError.self) { try t.archive.move("нет.mov", to: "Одобрено/нет.mov") }
+    }
+
+    @Test func reconcileFindsMovedAndMarksMissing() {
+        var crashed = Clip(path: "д/a.mov", originalPath: "д/a.mov", kind: .video, fileSize: 10)
+        crashed.segments = [Segment(start: 1, end: 2)]
+        let renamed = Clip(path: "b.mov", originalPath: "b.mov", kind: .video, fileSize: 20)
+        let gone = Clip(path: "Удалить/c.mov", originalPath: "c.mov", kind: .video, status: .rejected, fileSize: 30)
+        let result = Archive.reconcile([crashed, renamed, gone], with: [
+            ScannedFile(path: "Одобрено/д/a.mov", size: 10, kind: .video),
+            ScannedFile(path: "другая/b.mov", size: 20, kind: .video),
+            ScannedFile(path: "новый.mov", size: 5, kind: .video),
+        ])
+        let a = result.first { $0.id == crashed.id }!, b = result.first { $0.id == renamed.id }!, c = result.first { $0.id == gone.id }!
+        #expect(a.status == .approved && a.path == "Одобрено/д/a.mov" && a.originalPath == "д/a.mov" && a.segments.count == 1)
+        #expect(b.path == "другая/b.mov" && b.originalPath == "другая/b.mov" && b.status == .new)
+        #expect(c.isMissing)
+        #expect(result.count == 4)
+    }
+
+    @Test func manifestSurvivesRoundTripAndBrokenFileIsKept() throws {
+        let t = try TempArchive([:])
+        var clip = Clip(path: "Одобрено/a.mov", originalPath: "a.mov", kind: .video, status: .approved)
+        clip.duration = 12
+        clip.frameDuration = Rational(1001, 30000)
+        clip.segments = [Segment(start: 1.5, end: 4, note: "дрон\nнад морем", frames: ["_Отбор/кадры/a/1.jpg"])]
+        try t.archive.save([clip])
+        #expect(try t.archive.load().clips == [clip])
+        let text = try #require(t.read("_Отбор/МАНИФЕСТ.md"))
+        #expect(text.contains("## Одобрено/a.mov") && text.contains("1.5 – 4 с") && text.contains("дрон над морем"))
+
+        try t.write("_Отбор/manifest.json", "{ сломано")
+        #expect(throws: ArchiveError.self) { try t.archive.load() }
+        #expect(t.read("_Отбор/manifest.json") == "{ сломано")
+    }
+
+    @Test func markdownHidesNotApproved() {
+        let clips = [Clip(path: "секрет.mov", originalPath: "секрет.mov", kind: .video),
+                     Clip(path: "Удалить/плохой.mov", originalPath: "плохой.mov", kind: .video, status: .rejected)]
+        let text = ManifestMarkdown.render(clips)
+        #expect(!text.contains("секрет.mov") && !text.contains("плохой.mov") && text.contains("Не просмотрено: 1. Брак: 1."))
+    }
+}
+
+struct TimeTests {
+    @Test func timecodeAndRates() {
+        #expect(Timecode.string(3661.2, frameSeconds: 0.04) == "01:01:01:05")
+        #expect(FrameRates.frameDuration(fps: 29.98) == Rational(1001, 30000))
+        #expect(FrameRates.frameDuration(fps: 23.976) == Rational(1001, 24000))
+        #expect(FrameRates.frameDuration(fps: 25) == Rational(1, 25))
+        #expect(FrameRates.frameDuration(fps: 15) == Rational(1, 15))
+        #expect(Rational(1, 25) + Rational(1001, 30000) == Rational(2201, 30000))
+        #expect(FrameExtractor.fileName(3661.25) == "01-01-01.250.jpg")
+        #expect(FrameExtractor.times(start: 0, end: 60).count == 6)
+    }
+
+    @Test func fcpxml() throws {
+        func video(_ path: String, _ frame: Rational, _ status: Status = .approved) -> Clip {
+            var c = Clip(path: path, originalPath: path, kind: .video, status: status)
+            c.width = 1920; c.height = 1080; c.duration = 10; c.frameDuration = frame; c.hasAudio = true; c.playable = true
+            return c
+        }
+        var a = video("Одобрено/R&D \"1\".mov", Rational(1, 25))
+        a.sourceStart = Rational(3600)
+        a.segments = [Segment(start: 1, end: 3, note: "a < b"), Segment(start: 5, end: 6)]
+        let b = video("Одобрено/b.mov", Rational(1001, 30000))
+        var broken = video("Одобрено/x.mkv", Rational(1, 25)); broken.duration = nil
+        let result = FCPXML.make([a, b, broken, video("нет.mov", Rational(1, 25), .new)], root: URL(filePath: "/Volumes/Мой диск"), name: "T")
+        #expect(result.segmentCount == 3)
+        #expect(result.skipped == ["Одобрено/x.mkv"])
+        let doc = try XMLDocument(xmlString: result.xml)
+        let clips = try doc.nodes(forXPath: "//spine/asset-clip").compactMap { $0 as? XMLElement }
+        func at(_ i: Int, _ n: String) -> String? { clips[i].attribute(forName: n)?.stringValue }
+        #expect(at(0, "start") == "3601s" && at(0, "duration") == "2s" && at(0, "offset") == "0s")
+        #expect(at(1, "start") == "3605s" && at(1, "offset") == "2s")
+        #expect(at(2, "offset") == "3s")
+        // Длительность клипа 29.97 приведена к сетке таймлайна 25 к/с.
+        #expect(at(2, "duration") == "249/25s")
+        let src = try doc.nodes(forXPath: "//media-rep/@src").first?.stringValue
+        #expect(URL(string: src ?? "")?.path == "/Volumes/Мой диск/Одобрено/R&D \"1\".mov")
+    }
+}

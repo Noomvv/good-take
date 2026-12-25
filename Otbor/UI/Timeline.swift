@@ -23,17 +23,17 @@ struct Timeline: View {
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 1) {
                     ForEach(0..<max(1, frames.count), id: \.self) { i in
-                        ZStack {
-                            Theme.raised
-                            if i < frames.count, let image = frames[i] {
-                                Image(decorative: image, scale: 1).resizable().scaledToFill()
+                        // Картинка в overlay: так её пропорции не раздвигают ячейку.
+                        Theme.raised
+                            .overlay {
+                                if i < frames.count, let image = frames[i] {
+                                    Image(decorative: image, scale: 1).resizable().scaledToFill()
+                                }
                             }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: height)
-                        .clipped()
+                            .clipped()
                     }
                 }
+                .frame(width: width, height: height)
                 .opacity(clip.segments.isEmpty && !library.hasMarks ? 0.85 : 0.38)
                 .clipShape(.rect(cornerRadius: 8))
 

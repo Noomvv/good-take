@@ -32,7 +32,7 @@ struct ClaudePanel: View {
     private var otherFolder: Bool { session.folder.map { $0.path != folder.path } ?? false }
     private var caption: String {
         if otherFolder, let old = session.folder { return "работает в папке «\(old.lastPathComponent)»" }
-        return session.state == .ended ? "сеанс завершён" : "видит только одобренное из «\(folder.lastPathComponent)»"
+        return session.state == .ended ? "сеанс завершён" : "работает по одобренному из «\(folder.lastPathComponent)»"
     }
 }
 

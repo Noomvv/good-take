@@ -74,6 +74,11 @@ private struct SegmentCard: View {
     var clip: Clip
     var segment: Segment
 
+    /// Часы показываем, только если клип длиннее часа.
+    private func brief(_ timecode: String) -> String {
+        (clip.duration ?? 0) < 3600 ? String(timecode.dropFirst(3)) : timecode
+    }
+
     var body: some View {
         let selected = library.selectedSegmentID == segment.id
         VStack(alignment: .leading, spacing: 6) {
@@ -85,8 +90,9 @@ private struct SegmentCard: View {
                     releaseFocus()
                 } label: {
                     HStack {
-                        Text("\(segment.startTimecode) – \(segment.endTimecode)")
+                        Text("\(brief(segment.startTimecode)) – \(brief(segment.endTimecode))")
                             .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .lineLimit(1).minimumScaleFactor(0.8)
                         Spacer()
                         Text(Timecode.short(segment.duration)).font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
                     }
