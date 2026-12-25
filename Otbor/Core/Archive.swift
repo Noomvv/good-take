@@ -312,7 +312,7 @@ struct Archive {
         let data = try Data(contentsOf: manifestURL)
         struct Header: Decodable { var version: Int }
         if let header = try? JSONDecoder().decode(Header.self, from: data), header.version > Manifest.currentVersion {
-            throw ArchiveError("Разметка создана более новой версией приложения. Обновите «Отбор», чтобы её не испортить.")
+            throw ArchiveError("Разметка создана более новой версией приложения. Обновите «Good Take», чтобы её не испортить.")
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601

@@ -26,7 +26,7 @@
 		0B0B0B000000000000000003 /* Products */ = {isa = PBXGroup; children = (0B0B0B000000000000000006, 0B0B0B000000000000000007); name = Products; sourceTree = "<group>"; };
 		0B0B0B000000000000000004 /* Otbor */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Otbor; sourceTree = "<group>"; };
 		0B0B0B000000000000000005 /* OtborTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = OtborTests; sourceTree = "<group>"; };
-		0B0B0B000000000000000006 /* Отбор.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Отбор.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		0B0B0B000000000000000006 /* Good Take.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Good Take.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		0B0B0B000000000000000007 /* OtborTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OtborTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		0B0B0B00000000000000000A = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		0B0B0B00000000000000000B = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -119,13 +119,13 @@
 				ENABLE_APP_SANDBOX = NO;
 				EXECUTABLE_NAME = Otbor;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Отбор";
+				INFOPLIST_KEY_CFBundleDisplayName = "Good Take";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.otbor.app;
 				PRODUCT_MODULE_NAME = Otbor;
-				PRODUCT_NAME = "Отбор";
+				PRODUCT_NAME = "Good Take";
 			};
 			name = Debug;
 		};
@@ -140,13 +140,13 @@
 				ENABLE_APP_SANDBOX = NO;
 				EXECUTABLE_NAME = Otbor;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Отбор";
+				INFOPLIST_KEY_CFBundleDisplayName = "Good Take";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.otbor.app;
 				PRODUCT_MODULE_NAME = Otbor;
-				PRODUCT_NAME = "Отбор";
+				PRODUCT_NAME = "Good Take";
 			};
 			name = Release;
 		};
@@ -159,7 +159,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = local.otbor.tests;
 				PRODUCT_NAME = OtborTests;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Отбор.app/Contents/MacOS/Otbor";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Good Take.app/Contents/MacOS/Otbor";
 			};
 			name = Debug;
 		};
@@ -172,7 +172,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = local.otbor.tests;
 				PRODUCT_NAME = OtborTests;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Отбор.app/Contents/MacOS/Otbor";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Good Take.app/Contents/MacOS/Otbor";
 			};
 			name = Release;
 		};

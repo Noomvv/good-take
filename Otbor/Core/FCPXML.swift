@@ -80,7 +80,7 @@ enum FCPXML {
             <resources>
         \(resources)    </resources>
             <library>
-                <event name="Отбор">
+                <event name="Good Take">
                     <project name="\(escape(name))">
                         <sequence format="\(formatID[main]!)" duration="\(time(main.frame * position))" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
                             <spine>

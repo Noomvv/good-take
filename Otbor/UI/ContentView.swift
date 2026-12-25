@@ -31,7 +31,7 @@ struct ContentView: View {
         .onChange(of: library.archive?.root) { searching = false; DispatchQueue.main.async { releaseFocus() } }
         .preferredColorScheme(.dark)
         .tint(Theme.approve)
-        .navigationTitle(library.archive?.root.lastPathComponent ?? "Отбор")
+        .navigationTitle(library.archive?.root.lastPathComponent ?? "Good Take")
     }
 
     /// Что должно быть в плеере. Меняется и при выборе клипа, и когда становится ясно, что файл читается.

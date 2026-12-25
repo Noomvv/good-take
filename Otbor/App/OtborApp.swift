@@ -24,7 +24,7 @@ struct OtborApp: App {
     @AppStorage("autoplay") private var autoplay = true
 
     var body: some Scene {
-        Window("Отбор", id: "main") {
+        Window("Good Take", id: "main") {
             ContentView(library: library, player: player, claude: claude, showClaude: $showClaude, searching: $searching)
                 .frame(minWidth: 1220, minHeight: 720)
                 .background(WindowChrome())

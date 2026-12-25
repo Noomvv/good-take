@@ -24,7 +24,7 @@ private struct RecentList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Отбор").font(.system(size: 26, weight: .bold)).padding(.leading, 22).padding(.top, 52).padding(.bottom, 16)
+            Text("Good Take").font(.system(size: 26, weight: .bold)).padding(.leading, 22).padding(.top, 52).padding(.bottom, 16)
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(library.recent) { item in RecentRow(library: library, item: item) }
