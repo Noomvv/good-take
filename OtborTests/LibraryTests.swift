@@ -5,8 +5,7 @@ import Testing
 @MainActor @Suite(.serialized)
 struct LibraryTests {
     private func open(_ t: TempArchive) async throws -> Library {
-        let library = Library(defaults: UserDefaults(suiteName: "local.otbor.tests.library")!)
-        defer { UserDefaults.standard.removePersistentDomain(forName: "local.otbor.tests.library") }
+        let library = Library(defaults: MemoryDefaults())
         library.open(t.archive.root)
         try await wait { !library.isScanning && library.clips.allSatisfy { $0.playable != nil } }
         library.start()
@@ -238,13 +237,13 @@ struct LibraryTests {
 
     @Test func structureScreenAndRecents() async throws {
         let t = try TempArchive(["а/1.mov": "1", "а/б/2.mov": "22", "3.mov": "333"])
-        let suite = "local.otbor.tests.recents"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let defaults = MemoryDefaults()
         let library = Library(defaults: defaults), player = PlayerModel()
         library.open(t.archive.root)
         try await wait { !library.isScanning }
         press(7, library, player)
+        // То же из меню: до начала отбора решения не принимаются.
+        library.reject(); library.approve(); library.returnToNew()
         #expect(!library.isStarted && t.exists("3.mov") && library.recent.first?.summary == "новая папка, 3 клипа")
         press(36, library, player)
         #expect(library.isStarted && library.count(.new) == 3)
@@ -260,5 +259,110 @@ struct LibraryTests {
         again.open(t.archive.root)
         #expect(again.isStarted)
         try await wait { !again.isScanning }
+    }
+
+    private func select(_ name: String, _ library: Library) {
+        library.selectedID = library.clips.first { $0.name == name }?.id
+    }
+
+    @Test func sharedSidecarFollowsApprovedTwin() async throws {
+        let t = try TempArchive(["IMG_1.HEIC": "h", "IMG_1.MOV": "vv", "IMG_1.AAE": "a", "z.mov": "zzz"])
+        let library = try await open(t)
+        library.addFolder("Закат")
+        select("IMG_1.HEIC", library)
+        library.place(in: "Закат")
+        select("IMG_1.MOV", library)
+        library.reject()
+        #expect(t.exists("Удалить/IMG_1.MOV") && !t.exists("Удалить/IMG_1.AAE") && t.exists("Одобрено/Закат/IMG_1.AAE"))
+        library.undo()
+        #expect(t.exists("IMG_1.MOV") && t.exists("IMG_1.AAE"))
+        library.redo()
+        #expect(t.exists("Одобрено/Закат/IMG_1.AAE") && t.exists("Удалить/IMG_1.MOV"))
+        library.undo()
+        library.undo()
+        #expect(["IMG_1.HEIC", "IMG_1.MOV", "IMG_1.AAE"].allSatisfy { t.exists($0) })
+        // Оба в браке: спутник тоже.
+        select("IMG_1.HEIC", library)
+        library.reject()
+        #expect(t.exists("IMG_1.AAE"))
+        select("IMG_1.MOV", library)
+        library.reject()
+        #expect(t.exists("Удалить/IMG_1.AAE"))
+    }
+
+    @Test func undoReturnsSidecarToItsOwner() async throws {
+        let t = try TempArchive(["A/D1.JPG": "j", "B/D1.MP4": "vv", "B/D1.SRT": "титры", "z.mov": "zzz"])
+        let library = try await open(t)
+        library.addFolder("Закат")
+        select("D1.JPG", library)
+        library.place(in: "Закат")
+        select("D1.MP4", library)
+        library.place(in: "Закат")
+        #expect(t.exists("Одобрено/Закат/D1.JPG") && t.exists("Одобрено/Закат/D1 (2).MP4") && t.exists("Одобрено/Закат/D1 (2).SRT"))
+        library.undo()
+        library.undo()
+        #expect(t.exists("A/D1.JPG") && t.exists("B/D1.MP4") && t.read("B/D1.SRT") == "титры" && !t.exists("A/D1.SRT"))
+        library.redo()
+        library.redo()
+        #expect(t.exists("Одобрено/Закат/D1 (2).SRT") && !t.exists("B/D1.SRT"))
+    }
+
+    @Test func returnToNewWithMarksStaysNew() async throws {
+        let t = try await movies(["1.mov", "2.mov"])
+        let library = try await open(t)
+        library.approve()
+        library.approve()
+        library.filter = .approved
+        select("1.mov", library)
+        library.setIn(0.4)
+        library.setOut(1)
+        library.returnToNew()
+        #expect(t.exists("1.mov") && library.selected?.name == "2.mov")
+        #expect(library.clips.first { $0.name == "1.mov" }?.segments.count == 1)
+
+        // У одобренного отметки не пропадают при переходе.
+        library.filter = .new
+        library.approve()
+        library.filter = .approved
+        select("1.mov", library)
+        library.setIn(1.2)
+        library.setOut(1.6)
+        library.selectNeighbour(1)
+        #expect(library.selected?.name == "2.mov" && t.exists("Одобрено/1.mov"))
+        #expect(library.clips.first { $0.name == "1.mov" }?.segments.count == 2)
+        try await wait { library.framesInWork == 0 }
+    }
+
+    @Test func marksTakeVisibleFrame() async throws {
+        let t = try await movies(["1.mov"])
+        let library = try await open(t)
+        // Между кадрами на экране остаётся предыдущий.
+        library.setIn(0.43)
+        library.setOut(1.03)
+        library.saveSegment(at: 0)
+        #expect(library.selected?.segments.map(\.startTimecode) == ["00:00:00:10"])
+        #expect(library.selected?.segments.map(\.endTimecode) == ["00:00:01:01"])
+        let player = PlayerModel()
+        player.load(t.archive.url("1.mov"), autoplay: false)
+        player.seek(1.03)
+        player.step(1, frameSeconds: 0.04, duration: 2)
+        #expect(abs(player.time - 1.04) < 1e-6)
+    }
+
+    @Test func browsingWritesNoFramesUntilDecision() async throws {
+        let t = try await movies(["Одобрено/1.mov", "2.mov"])
+        for _ in 0..<2 {
+            let library = try await open(t)
+            try await wait { library.framesInWork == 0 }
+            #expect(!t.exists("_Отбор"))
+        }
+        let library = try await open(t)
+        library.reject()
+        try await wait { library.framesInWork == 0 }
+        library.close()
+        #expect(library.clips.first { $0.name == "1.mov" }?.frames.isEmpty == false)
+        let again = try await open(t)
+        try await wait { again.framesInWork == 0 }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: t.archive.url("_Отбор/кадры").path).count == 1)
     }
 }

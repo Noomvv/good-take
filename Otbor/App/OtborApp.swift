@@ -64,16 +64,16 @@ struct OtborApp: App {
                 Toggle("Сразу включать клип", isOn: $autoplay)
             }
             CommandMenu("Клип") {
-                Button("Одобрить, как лежит (Enter)") { library.approve() }
+                Button("Одобрить, как лежит (Enter)") { library.approve() }.disabled(!canDecide)
                 Menu("Одобрить в папку") {
                     ForEach(library.folders, id: \.self) { name in
                         Button(library.digit(of: name).map { "\(name) (\($0))" } ?? name) { library.place(in: name) }
                     }
                     Divider()
                     Button("Другая или новая… (F)") { library.folderQuery = "" }
-                }
-                Button("В брак (X)") { library.reject() }
-                Button("Вернуть в новые") { library.returnToNew() }.disabled(library.selected?.status ?? .new == .new)
+                }.disabled(!canDecide)
+                Button("В брак (X)") { library.reject() }.disabled(!canDecide)
+                Button("Вернуть в новые") { library.returnToNew() }.disabled(!canDecide || library.selected?.status == .new)
                 Divider()
                 Text("Клип с отрезками одобряется сам, когда вы уходите к другому")
                 Text("I, O: начало и конец отрезка")
@@ -85,8 +85,13 @@ struct OtborApp: App {
         }
     }
 
+    /// На экране структуры решать ещё нечего.
+    private var canDecide: Bool { library.isStarted && library.selected != nil }
+
     /// Если курсор в тексте, отмена относится к набору. Возвращает true, когда команда ушла туда.
     private func editText(_ command: (UndoManager) -> Void) -> Bool {
+        // В терминале Claude ⌘Z ничего не делает и уж точно не двигает файлы.
+        if NSApp.keyWindow?.firstResponder is TerminalView { return true }
         guard let text = NSApp.keyWindow?.firstResponder as? NSTextView else { return false }
         if let manager = text.undoManager { command(manager) }
         return true

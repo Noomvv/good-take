@@ -27,6 +27,10 @@ final class PlayerModel {
         }
     }
 
+    deinit {
+        if let observer { player.removeTimeObserver(observer) }
+    }
+
     var isPlaying: Bool { rate != 0 }
 
     func load(_ url: URL?, autoplay: Bool) {
@@ -61,7 +65,7 @@ final class PlayerModel {
 
     func step(_ frames: Int, frameSeconds: Double, duration: Double) {
         player.pause()
-        let base = Timecode.snap(seekTarget ?? time, frameSeconds: frameSeconds)
+        let base = Timecode.visibleFrame(seekTarget ?? time, frameSeconds: frameSeconds, duration: duration)
         seek(min(max(0, base + Double(frames) * frameSeconds), max(0, duration - frameSeconds)))
     }
 
@@ -76,7 +80,8 @@ final class PlayerModel {
     private func runSeek() {
         guard let target = seekTarget, let item = player.currentItem else { seekTarget = nil; return }
         isSeeking = true
-        let position = CMTime(seconds: target, preferredTimescale: 60000)
+        // 240000 делится на все обычные частоты, поэтому начало кадра не округляется к предыдущему.
+        let position = CMTime(seconds: target, preferredTimescale: 240_000)
         player.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.player.currentItem === item else { return }

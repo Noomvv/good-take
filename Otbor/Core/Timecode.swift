@@ -4,7 +4,7 @@ enum Timecode {
     /// ЧЧ:ММ:СС:КК от начала клипа, без пропуска кадров.
     static func string(_ seconds: Double, frameSeconds: Double) -> String {
         let fps = max(1, Int((1 / frameSeconds).rounded()))
-        let total = max(0, Int((seconds / frameSeconds).rounded()))
+        let total = max(0, frame(at: seconds, frameSeconds: frameSeconds))
         let s = total / fps
         return String(format: "%02d:%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60, total % fps)
     }
@@ -18,7 +18,18 @@ enum Timecode {
             : String(format: "%d:%02d", s / 60, s % 60)
     }
 
-    /// Прижать время к границе кадра.
+    /// Номер кадра, который виден в этот момент. Сотая доля кадра прощает погрешность дробей.
+    static func frame(at seconds: Double, frameSeconds: Double) -> Int {
+        Int((seconds / frameSeconds + 0.01).rounded(.down))
+    }
+
+    /// Начало видимого кадра. В самом конце клипа на экране остаётся последний кадр.
+    static func visibleFrame(_ seconds: Double, frameSeconds: Double, duration: Double) -> Double {
+        let last = max(0, Int((duration / frameSeconds - 0.01).rounded(.up)) - 1)
+        return Double(min(max(0, frame(at: seconds, frameSeconds: frameSeconds)), last)) * frameSeconds
+    }
+
+    /// Прижать время к ближайшей границе кадра.
     static func snap(_ seconds: Double, frameSeconds: Double) -> Double {
         (seconds / frameSeconds).rounded() * frameSeconds
     }

@@ -24,9 +24,15 @@ struct Archive {
     var serviceURL: URL { root.appending(path: Archive.serviceFolder, directoryHint: .isDirectory) }
     var manifestURL: URL { serviceURL.appending(path: "manifest.json") }
     var markdownURL: URL { serviceURL.appending(path: "МАНИФЕСТ.md") }
-    /// Таймлайн всего годного или одной группы.
-    func timelineURL(_ group: String? = nil) -> URL {
-        serviceURL.appending(path: group.map { "Одобренное, \($0).fcpxml" } ?? "Одобренное.fcpxml")
+    /// Таймлайн всего годного, того, что лежит вне папок, или одной папки.
+    func timelineURL(_ scope: TimelineScope) -> URL {
+        let name = switch scope {
+        case .all: "Одобренное.fcpxml"
+        // Без запятой: у папки может быть любое имя, в том числе «без папки».
+        case .loose: "Одобренное без папки.fcpxml"
+        case .folder(let name): "Одобренное, \(name).fcpxml"
+        }
+        return serviceURL.appending(path: name)
     }
 
     func url(_ relative: String) -> URL { root.appending(path: relative, directoryHint: .notDirectory) }
@@ -212,8 +218,31 @@ struct Archive {
 
     private static let sidecarExtensions: Set<String> = ["xmp", "aae", "thm", "lrf", "lrv", "srt", "xml"]
 
+    /// Один переехавший файл.
+    struct Step: Equatable {
+        var from: String
+        var to: String
+        var reversed: Step { Step(from: to, to: from) }
+    }
+
+    /// Итог переноса: где теперь клип и какие спутники уехали. По этому списку отмена возвращает каждый файл на место.
+    struct Moved {
+        var path: String
+        var extras: [Step]
+    }
+
+    private struct Extra {
+        var path: String
+        /// Хвост имени после имени клипа: «.SRT», «M01.XML».
+        var suffix: String
+        /// Назван полным именем клипа (C1.MP4.xmp), ни с кем не общий.
+        var isOwn = false
+        /// Точное место, если спутник едет не рядом с клипом.
+        var fixed: String?
+    }
+
     /// Спутники клипа (субтитры дрона, XMP, XML камеры) едут вместе с ним, если не общие с другим исходником.
-    private func sidecars(of path: String) -> [(path: String, suffix: String)] {
+    private func sidecars(of path: String) -> [Extra] {
         let ns = path as NSString
         let folder = ns.deletingLastPathComponent
         let name = ns.lastPathComponent
@@ -225,55 +254,97 @@ struct Archive {
             other != name && (other as NSString).deletingPathExtension == stem
                 && Archive.kind(forExtension: (other as NSString).pathExtension) != nil
         }
-        if shared { return [] }
         return names.compactMap { other in
             let ext = (other as NSString).pathExtension.lowercased()
             guard other != name, !other.hasPrefix("."), Archive.sidecarExtensions.contains(ext) else { return nil }
             let otherStem = (other as NSString).deletingPathExtension
             // Sony пишет C0001.MP4 и C0001M01.XML; встречается и C0001.MP4.xmp.
-            guard otherStem == stem || otherStem == name || (ext == "xml" && otherStem == stem + "M01") else { return nil }
-            return ((folder as NSString).appendingPathComponent(other), String(other.dropFirst(stem.count)))
+            let isOwn = otherStem == name
+            guard isOwn || (!shared && (otherStem == stem || (ext == "xml" && otherStem == stem + "M01"))) else { return nil }
+            return Extra(path: (folder as NSString).appendingPathComponent(other), suffix: String(other.dropFirst(stem.count)), isOwn: isOwn)
         }
     }
 
-    /// Перенести исходник (и спутники) внутри архива. Возвращает итоговый путь: если место занято, к имени добавится номер.
-    func move(_ from: String, to wanted: String) throws -> String {
-        guard from != wanted else { return from }
+    /// Перенести исходник (и спутники) внутри архива. Если место занято, к имени добавится номер.
+    /// - twins: где лежат файлы той же съёмки (HEIC и MOV, RAW и JPG). С ними имя может совпадать, с чужими нет:
+    ///   иначе потом не понять, чей спутник.
+    /// - keeper: одобренный файл той же съёмки. Общие спутники уходят к нему, а не вместе с браком.
+    func move(_ from: String, to wanted: String, twins: [String] = [], keeper: String? = nil) throws -> Moved {
+        guard from != wanted else { return Moved(path: from, extras: []) }
+        let extras = sidecars(of: from).map { extra in
+            var extra = extra
+            if let keeper, !extra.isOwn { extra.fixed = (keeper as NSString).deletingPathExtension + extra.suffix }
+            return extra
+        }
+        return try carry(from, to: wanted, extras: extras, twins: Set(twins))
+    }
+
+    /// Отмена и повтор: клип возвращается на `wanted`, а из спутников едут только перечисленные.
+    func restore(_ from: String, to wanted: String, extras: [Step]) throws -> Moved {
+        let stem = (wanted as NSString).deletingPathExtension
+        return try carry(from, to: wanted, extras: extras.map {
+            $0.to.hasPrefix(stem) ? Extra(path: $0.from, suffix: String($0.to.dropFirst(stem.count))) : Extra(path: $0.from, suffix: "", fixed: $0.to)
+        }, twins: nil)
+    }
+
+    private func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: url(path).path) }
+
+    /// Есть ли в папке чужой исходник с таким же именем без расширения.
+    private func hasStranger(_ stem: String, in folder: String, twins: Set<String>) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.isEmpty ? root.path : url(folder).path)) ?? []
+        return names.contains {
+            let name = $0 as NSString
+            return name.deletingPathExtension == stem && Archive.kind(forExtension: name.pathExtension) != nil
+                && !twins.contains((folder as NSString).appendingPathComponent($0))
+        }
+    }
+
+    private func carry(_ from: String, to wanted: String, extras: [Extra], twins: Set<String>?) throws -> Moved {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url(from).path) else {
             throw ArchiveError("Файл «\((from as NSString).lastPathComponent)» не найден. Возможно, его перенесли или отключён диск.")
         }
-        let extras = sidecars(of: from)
         let ns = wanted as NSString
         let folder = ns.deletingLastPathComponent
         let ext = ns.pathExtension
         let stem = (ns.lastPathComponent as NSString).deletingPathExtension
         let folderURL = folder.isEmpty ? root : root.appending(path: folder, directoryHint: .isDirectory)
-        try fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
-        // Подпапка может оказаться ссылкой наружу. Исходники за пределы архива не уезжают.
-        let home = root.resolvingSymlinksInPath().path, place = folderURL.resolvingSymlinksInPath().path
+        // Подпапка может оказаться ссылкой наружу. Исходники за пределы архива не уезжают, и папок там не появляется.
+        var known = folder
+        while !known.isEmpty, !exists(known) { known = (known as NSString).deletingLastPathComponent }
+        let home = root.resolvingSymlinksInPath().path, place = known.isEmpty ? home : url(known).resolvingSymlinksInPath().path
         guard place == home || place.hasPrefix(home == "/" ? home : home + "/") else {
             throw ArchiveError("«\(folder)» ведёт за пределы архива, переносить туда нельзя.")
+        }
+        try fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        let present = extras.filter { exists($0.path) }
+        let beside = present.filter { $0.fixed == nil }
+        // Отдельное место занято или пропало: спутник остаётся, где лежит.
+        let apart = present.compactMap { extra in extra.fixed.map { Step(from: extra.path, to: $0) } }.filter {
+            !exists($0.to) && (!$0.to.contains("/") || exists(($0.to as NSString).deletingLastPathComponent))
         }
 
         for attempt in 1...999 {
             let newStem = attempt == 1 ? stem : "\(stem) (\(attempt))"
             let target = (folder as NSString).appendingPathComponent(ext.isEmpty ? newStem : newStem + "." + ext)
-            let plan = [(from, target)] + extras.map { ($0.path, (folder as NSString).appendingPathComponent(newStem + $0.suffix)) }
-            if plan.contains(where: { fm.fileExists(atPath: url($0.1).path) }) { continue }
+            let plan = [Step(from: from, to: target)]
+                + beside.map { Step(from: $0.path, to: (folder as NSString).appendingPathComponent(newStem + $0.suffix)) }
+            if plan.contains(where: { exists($0.to) }) { continue }
+            if let twins, hasStranger(newStem, in: folder, twins: twins.union([from])) { continue }
 
-            var done: [(String, String)] = []
+            var done: [Step] = []
             do {
-                for step in plan {
-                    try rename(step.0, step.1)
+                for step in plan + apart {
+                    try rename(step.from, step.to)
                     done.append(step)
                 }
             } catch {
-                for step in done.reversed() { try? rename(step.1, step.0) }
+                for step in done.reversed() { try? rename(step.to, step.from) }
                 throw error
             }
             removeEmptyFolders(from: from)
-            return target
+            return Moved(path: target, extras: Array(done.dropFirst()))
         }
         throw ArchiveError("Не нашлось свободного имени для «\(ns.lastPathComponent)».")
     }

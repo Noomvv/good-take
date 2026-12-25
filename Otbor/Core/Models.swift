@@ -9,6 +9,9 @@ enum Status: String, Codable, CaseIterable {
     case new, approved, rejected
 }
 
+/// Какое годное войдёт в таймлайн: всё, без папки или одна папка.
+enum TimelineScope: Hashable { case all, loose, folder(String) }
+
 /// Точное время дробью, чтобы не терять кадры на 23.976 и 29.97.
 struct Rational: Codable, Equatable, Hashable {
     var num: Int64

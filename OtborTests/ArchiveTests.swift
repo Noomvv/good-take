@@ -37,20 +37,20 @@ struct ArchiveTests {
 
     @Test func moveKeepsSubfoldersAndCarriesSidecars() throws {
         let t = try TempArchive(["д1/C1.MP4": "v", "д1/C1M01.XML": "m", "д1/C1.SRT": "s", "д1/C10.SRT": "чужой"])
-        let to = try t.archive.move("д1/C1.MP4", to: "Одобрено/д1/C1.MP4")
+        let to = try t.archive.move("д1/C1.MP4", to: "Одобрено/д1/C1.MP4").path
         #expect(to == "Одобрено/д1/C1.MP4")
         #expect(t.read("Одобрено/д1/C1.MP4") == "v")
         #expect(t.exists("Одобрено/д1/C1M01.XML") && t.exists("Одобрено/д1/C1.SRT"))
         #expect(t.exists("д1/C10.SRT") && !t.exists("д1/C1.MP4"))
 
-        #expect(try t.archive.move(to, to: "д1/C1.MP4") == "д1/C1.MP4")
+        #expect(try t.archive.move(to, to: "д1/C1.MP4").path == "д1/C1.MP4")
         #expect(t.exists("д1/C1.SRT") && t.exists("д1/C1M01.XML"))
         #expect(!t.exists("Одобрено/д1"))
     }
 
     @Test func moveNeverOverwrites() throws {
         let t = try TempArchive(["a.mov": "новый", "Удалить/a.mov": "старый"])
-        #expect(try t.archive.move("a.mov", to: "Удалить/a.mov") == "Удалить/a (2).mov")
+        #expect(try t.archive.move("a.mov", to: "Удалить/a.mov").path == "Удалить/a (2).mov")
         #expect(t.read("Удалить/a.mov") == "старый")
         #expect(t.read("Удалить/a (2).mov") == "новый")
     }
@@ -59,8 +59,23 @@ struct ArchiveTests {
         let t = try TempArchive(["i.CR3": "r", "i.JPG": "j", "i.xmp": "x"])
         _ = try t.archive.move("i.CR3", to: "Одобрено/i.CR3")
         #expect(t.exists("i.xmp"))
-        _ = try t.archive.move("i.JPG", to: "Одобрено/i.JPG")
+        _ = try t.archive.move("i.JPG", to: "Одобрено/i.JPG", twins: ["Одобрено/i.CR3"])
         #expect(t.exists("Одобрено/i.xmp"))
+    }
+
+    @Test func ownSidecarNeverStaysBehind() throws {
+        let t = try TempArchive(["C1.MP4": "v", "C1.JPG": "j", "C1.MP4.xmp": "свой", "C1.xmp": "общий"])
+        _ = try t.archive.move("C1.MP4", to: "Удалить/C1.MP4", keeper: "C1.JPG")
+        #expect(t.exists("Удалить/C1.MP4.xmp") && t.exists("C1.xmp"))
+    }
+
+    @Test func strangersNeverShareName() throws {
+        let t = try TempArchive(["Одобрено/X/D1.JPG": "чужой", "Б/D1.MP4": "v", "Б/D1.DNG": "r", "Б/D1.SRT": "s"])
+        let video = try t.archive.move("Б/D1.MP4", to: "Одобрено/X/D1.MP4", twins: ["Б/D1.DNG"])
+        #expect(video.path == "Одобрено/X/D1 (2).MP4" && video.extras.isEmpty)
+        let raw = try t.archive.move("Б/D1.DNG", to: "Одобрено/X/D1.DNG", twins: [video.path])
+        #expect(raw.path == "Одобрено/X/D1 (2).DNG" && t.exists("Одобрено/X/D1 (2).SRT"))
+        #expect(raw.extras == [.init(from: "Б/D1.SRT", to: "Одобрено/X/D1 (2).SRT")])
     }
 
     @Test func movingMissingFileThrows() throws {
@@ -121,6 +136,16 @@ struct TimeTests {
         #expect(FrameExtractor.times(start: 0, end: 60).count == 6)
     }
 
+    @Test func visibleFrame() {
+        func at(_ t: Double, _ frame: Double = 0.04, _ d: Double = 4) -> Double { Timecode.visibleFrame(t, frameSeconds: frame, duration: d) }
+        #expect(abs(at(1.03) - 1) < 1e-9 && abs(at(1.04) - 1.04) < 1e-9 && abs(at(4) - 3.96) < 1e-9 && at(-1) == 0)
+        #expect(Timecode.string(1.03, frameSeconds: 0.04) == "00:00:01:00")
+        // Начало каждого кадра остаётся своим кадром на всех частотах.
+        for frame in [1001.0 / 24000, 1001.0 / 30000, 1001.0 / 60000, 1.0 / 240] {
+            #expect((0..<5000).allSatisfy { Timecode.frame(at: Double($0) * frame, frameSeconds: frame) == $0 })
+        }
+    }
+
     @Test func fcpxml() throws {
         func video(_ path: String, _ frame: Rational, _ status: Status = .approved) -> Clip {
             var c = Clip(path: path, originalPath: path, kind: .video, status: status)
@@ -132,9 +157,11 @@ struct TimeTests {
         a.segments = [Segment(start: 1, end: 3, note: "a < b"), Segment(start: 5, end: 6)]
         let b = video("Одобрено/b.mov", Rational(1001, 30000))
         var broken = video("Одобрено/x.mkv", Rational(1, 25)); broken.duration = nil
-        let result = FCPXML.make([a, b, broken, video("нет.mov", Rational(1, 25), .new)], root: URL(filePath: "/Volumes/Мой диск"), name: "T")
+        let result = FCPXML.make([a, b, broken, video("нет.mov", Rational(1, 25), .new),
+                                   Clip(path: "Одобрено/z.wav", originalPath: "z.wav", kind: .audio, status: .approved),
+                                   Clip(path: "Одобрено/z.jpg", originalPath: "z.jpg", kind: .photo, status: .approved)], root: URL(filePath: "/Volumes/Мой диск"), name: "T")
         #expect(result.segmentCount == 3)
-        #expect(result.skipped == ["Одобрено/x.mkv"])
+        #expect(result.skipped == ["Одобрено/x.mkv", "Одобрено/z.wav", "Одобрено/z.jpg"])
         let doc = try XMLDocument(xmlString: result.xml)
         let clips = try doc.nodes(forXPath: "//spine/asset-clip").compactMap { $0 as? XMLElement }
         func at(_ i: Int, _ n: String) -> String? { clips[i].attribute(forName: n)?.stringValue }
@@ -191,6 +218,13 @@ struct FolderTests {
         try FileManager.default.createSymbolicLink(at: t.archive.url("Одобрено/Чужая"), withDestinationURL: other.archive.root)
         #expect(throws: ArchiveError.self) { try t.archive.move("a.mov", to: "Одобрено/Чужая/a.mov") }
         #expect(t.exists("a.mov") && !other.exists("a.mov"))
+        #expect(throws: ArchiveError.self) { try t.archive.move("a.mov", to: "Одобрено/Чужая/новая/a.mov") }
+        #expect(!other.exists("новая"))
+    }
+
+    @Test func timelineNamesDoNotClash() {
+        let a = Archive(root: URL(filePath: "/a"))
+        #expect(Set([a.timelineURL(.all), a.timelineURL(.loose), a.timelineURL(.folder("без папки")), a.timelineURL(.folder("Без папки "))]).count == 4)
     }
 
     @Test func treeOrderAndOldManifest() throws {

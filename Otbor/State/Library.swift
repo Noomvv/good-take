@@ -54,13 +54,18 @@ final class Library {
         var title: String
         var before: Clip
         var after: Clip
+        /// Спутники, которые уехали вместе с клипом при последнем переносе.
+        var extras: [Archive.Step] = []
     }
     private var undoStack: [Change] = []
     private var redoStack: [Change] = []
 
     @ObservationIgnored private var session = UUID()
     @ObservationIgnored private var moves = 0
-    @ObservationIgnored private var touched = false
+    /// Есть что хранить. Пока false, просмотр чужой папки ничего на диск не пишет, в том числе кадры-превью.
+    @ObservationIgnored private var touched = false {
+        didSet { if touched, !oldValue { for clip in clips where needsFrames(clip) { queueFrames(clip.id) } } }
+    }
     @ObservationIgnored private var isRestoring = false
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var probeTask: Task<Void, Never>?
@@ -297,7 +302,7 @@ final class Library {
 
     /// Положить клип в папку для готового (nil: «как лежит»). Работает и для уже одобренных.
     func place(in folder: String?) {
-        guard selected != nil else { return }
+        guard isStarted, selected != nil else { return }
         saveFullMarks()
         guard let clip = selected else { return }
         if clip.status == .approved, clip.folder == folder { selectNeighbour(1); return }
@@ -313,13 +318,16 @@ final class Library {
     }
 
     func reject() {
-        guard let clip = selected else { return }
+        guard isStarted, let clip = selected else { return }
         if clip.status == .rejected { selectNeighbour(1); return }
         decide(clip, .rejected)
     }
 
     func returnToNew() {
-        guard let clip = selected, clip.status != .new else { return }
+        guard isStarted, selected?.status ?? .new != .new else { return }
+        // Отмеченный кусок сохраняем до возврата: иначе он сохранился бы при уходе и снова одобрил клип.
+        saveFullMarks()
+        guard let clip = selected else { return }
         decide(clip, .new)
     }
 
@@ -330,6 +338,12 @@ final class Library {
         if carry(clip, to: status, folder: folder) { selectedID = next?.id }
     }
 
+    /// Файлы той же съёмки: лежали рядом под одним именем с разными расширениями.
+    private func twins(of clip: Clip) -> [Clip] {
+        let stem = (clip.originalPath as NSString).deletingPathExtension
+        return clips.filter { $0.id != clip.id && !$0.isMissing && ($0.originalPath as NSString).deletingPathExtension == stem }
+    }
+
     /// Сам перенос, выбор не меняет.
     private func carry(_ clip: Clip, to status: Status, folder: String? = nil) -> Bool {
         guard let archive else { return false }
@@ -338,8 +352,12 @@ final class Library {
         after.folder = folder
         // Вернули в новые: пока клип не тронут, сам он обратно не уедет.
         after.held = status == .new && !clip.segments.isEmpty ? true : nil
+        let twins = twins(of: clip), moved: Archive.Moved
         do {
-            after.path = try archive.move(clip.path, to: Archive.path(for: clip.originalPath, status: status, folder: folder))
+            moved = try archive.move(clip.path, to: Archive.path(for: clip.originalPath, status: status, folder: folder),
+                                     twins: twins.map(\.path),
+                                     keeper: status == .rejected ? twins.first { $0.status == .approved }?.path : nil)
+            after.path = moved.path
         } catch {
             errorMessage = error.localizedDescription
             return false
@@ -351,7 +369,7 @@ final class Library {
         }
         moves += 1
         store(after)
-        push(Change(title: title, before: clip, after: after))
+        push(Change(title: title, before: clip, after: after, extras: moved.extras))
         notice = switch status {
         case .approved: Notice(text: "\(clip.name) теперь в «\(folder ?? Archive.approvedFolder)»", tone: .approve, undoable: true)
         case .rejected: Notice(text: "\(clip.name) теперь в «\(Archive.rejectedFolder)»", tone: .reject, undoable: true)
@@ -365,9 +383,9 @@ final class Library {
 
     /// Клип с отрезками одобрен самим фактом разметки: переезжает, когда от него уходят.
     private func leave(_ id: Clip.ID?) {
-        guard !isRestoring, let id, let clip = clips.first(where: { $0.id == id }), clip.status == .new, !clip.isMissing else { return }
+        guard !isRestoring, let id, let clip = clips.first(where: { $0.id == id }), clip.status != .rejected, !clip.isMissing else { return }
         saveFullMarks(of: clip)
-        guard let clip = clips.first(where: { $0.id == id }), !clip.segments.isEmpty, clip.held != true else { return }
+        guard let clip = clips.first(where: { $0.id == id }), clip.status == .new, !clip.segments.isEmpty, clip.held != true else { return }
         _ = carry(clip, to: .approved)
     }
 
@@ -376,17 +394,22 @@ final class Library {
     func clearMarks() { markIn = nil; markOut = nil }
 
     func setIn(_ time: Double) {
-        guard canMark else { return }
-        markIn = time
-        if let out = markOut, out <= time { markOut = nil }
+        guard canMark, let clip = selected, let duration = clip.duration else { return }
+        let start = Timecode.visibleFrame(time, frameSeconds: clip.frameSeconds, duration: duration)
+        markIn = start
+        if let out = markOut, out <= start { markOut = nil }
     }
 
     /// Кадр под курсором входит в отрезок, поэтому конец сдвигается на кадр дальше.
     func setOut(_ time: Double) {
         guard canMark, let clip = selected, let duration = clip.duration else { return }
-        let end = min(duration, time + clip.frameSeconds)
+        let end = endOfFrame(time, clip, duration)
         markOut = end
         if let start = markIn, start >= end { markIn = nil }
+    }
+
+    private func endOfFrame(_ time: Double, _ clip: Clip, _ duration: Double) -> Double {
+        min(duration, Timecode.visibleFrame(time, frameSeconds: clip.frameSeconds, duration: duration) + clip.frameSeconds)
     }
 
     var canMark: Bool {
@@ -416,7 +439,7 @@ final class Library {
     func saveSegment(at time: Double) {
         guard hasMarks, canMark, let clip = selected, let duration = clip.duration else { return }
         let start = markIn ?? 0
-        let end = markOut ?? min(duration, time + clip.frameSeconds)
+        let end = markOut ?? endOfFrame(time, clip, duration)
         guard end - start >= clip.frameSeconds * 0.5 else {
             notice = Notice(text: "Конец отрезка раньше начала")
             return
@@ -492,27 +515,37 @@ final class Library {
     }
 
     func undo() {
-        guard let change = undoStack.last, restore(change.before, from: change.after) else { return }
-        redoStack.append(undoStack.removeLast())
+        guard var change = undoStack.last, let extras = restore(change.before, from: change.after, change.extras) else { return }
+        change.extras = extras
+        undoStack.removeLast()
+        redoStack.append(change)
         notice = Notice(text: "Отменено: \(change.title.lowercased())")
     }
 
     func redo() {
-        guard let change = redoStack.last, restore(change.after, from: change.before) else { return }
-        undoStack.append(redoStack.removeLast())
+        guard var change = redoStack.last, let extras = restore(change.after, from: change.before, change.extras) else { return }
+        change.extras = extras
+        redoStack.removeLast()
+        undoStack.append(change)
         notice = Notice(text: "Повторено: \(change.title.lowercased())")
     }
 
-    private func restore(_ target: Clip, from source: Clip) -> Bool {
-        guard let archive, let current = clips.first(where: { $0.id == target.id }) else { return false }
-        var result = current
+    /// Возвращает переехавшие спутники, nil: не вышло.
+    private func restore(_ target: Clip, from source: Clip, _ extras: [Archive.Step]) -> [Archive.Step]? {
+        guard let archive, let current = clips.first(where: { $0.id == target.id }) else { return nil }
+        var result = current, extras = extras
         if target.path != source.path {
             do {
                 // Возвращаем ровно туда, где файл лежал, а не на место, вычисленное заново.
-                result.path = try archive.move(current.path, to: target.path)
+                // Если файл с тех пор переложили в Finder, список спутников устарел, ищем их по имени.
+                let moved = current.path == source.path
+                    ? try archive.restore(current.path, to: target.path, extras: extras.map(\.reversed))
+                    : try archive.move(current.path, to: target.path, twins: twins(of: current).map(\.path))
+                result.path = moved.path
+                extras = moved.extras
             } catch {
                 errorMessage = error.localizedDescription
-                return false
+                return nil
             }
             result.status = target.status
             result.folder = target.folder
@@ -537,7 +570,7 @@ final class Library {
         filter = result.status
         selectedID = result.id
         clearMarks()
-        return true
+        return extras
     }
 
     private func store(_ clip: Clip) {
@@ -616,6 +649,7 @@ final class Library {
     }
 
     private func queueFrames(_ id: Clip.ID) {
+        guard touched else { return }
         if !frameQueue.contains(id) { frameQueue.append(id) }
         framesInWork = frameQueue.count
         guard frameTask == nil else { return }
@@ -644,9 +678,6 @@ final class Library {
 
     // MARK: Экспорт
 
-    /// Какое годное войдёт в таймлайн: всё, без папки или одна папка.
-    enum TimelineScope: Hashable { case all, loose, folder(String) }
-
     func exportTimeline(_ scope: TimelineScope = .all) {
         guard let archive else { return }
         let group: String? = switch scope {
@@ -655,13 +686,13 @@ final class Library {
         case .folder(let name): name
         }
         let chosen = timelineClips(scope)
-        let target = archive.timelineURL(group)
+        let target = archive.timelineURL(scope)
         let name = archive.root.lastPathComponent + (group.map { ", \($0)" } ?? "")
         let result = FCPXML.make(chosen, root: archive.root, name: name)
         guard result.segmentCount > 0 else {
             errorMessage = result.skipped.isEmpty
                 ? "Здесь пока нет одобренных видео, экспортировать нечего."
-                : "Одобренные видео не удалось прочитать: macOS не знает их формат. Добавьте их в Resolve вручную."
+                : "В таймлайн входят только видео, которые открывает macOS. Не вошло: \(leftOut(result.skipped)). Добавьте их в Resolve вручную."
             return
         }
         do {
@@ -669,11 +700,20 @@ final class Library {
             try Data(result.xml.utf8).write(to: target, options: .atomic)
             NSWorkspace.shared.activateFileViewerSelecting([target])
             var text = "Таймлайн готов, отрезков: \(result.segmentCount)"
-            if !result.skipped.isEmpty { text += ", не вошло клипов: \(result.skipped.count)" }
+            if !result.skipped.isEmpty { text += ", не вошло: \(leftOut(result.skipped))" }
             notice = Notice(text: text, tone: .approve)
         } catch {
             errorMessage = "Не удалось записать таймлайн: \(error.localizedDescription)"
         }
+    }
+
+    /// «фото 2, звук 1, видео 1»
+    private func leftOut(_ paths: [String]) -> String {
+        let kinds = clips.filter { paths.contains($0.path) }.map(\.kind)
+        return [(MediaKind.photo, "фото"), (.audio, "звук"), (.video, "видео")].compactMap { kind, word in
+            let n = kinds.count { $0 == kind }
+            return n > 0 ? "\(word) \(n)" : nil
+        }.joined(separator: ", ")
     }
 
     /// Порядок в таймлайне тот же, что в «Годных»: по папкам.

@@ -5,7 +5,7 @@ enum FCPXML {
     struct Result {
         var xml: String
         var segmentCount: Int
-        /// Одобренные видео, которые не вошли: формат не прочитан, нет длительности или частоты кадров.
+        /// Одобренное, что не вошло: фото, звук и видео без прочитанного формата, длительности или частоты кадров.
         var skipped: [String]
     }
 
@@ -15,11 +15,11 @@ enum FCPXML {
     }
 
     static func make(_ clips: [Clip], root: URL, name: String) -> Result {
-        let videos = clips.filter { $0.status == .approved && $0.kind == .video && !$0.isMissing }
+        let approved = clips.filter { $0.status == .approved && !$0.isMissing }
         var skipped: [String] = []
         var usable: [(clip: Clip, format: Format, frames: Int64)] = []
-        for clip in videos {
-            guard let w = clip.width, let h = clip.height, let frame = clip.frameDuration, let d = clip.duration,
+        for clip in approved {
+            guard clip.kind == .video, let w = clip.width, let h = clip.height, let frame = clip.frameDuration, let d = clip.duration,
                   case let frames = Int64((d / frame.seconds + 0.01).rounded(.down)), frames > 0
             else { skipped.append(clip.path); continue }
             usable.append((clip, Format(width: w, height: h, frame: frame), frames))
