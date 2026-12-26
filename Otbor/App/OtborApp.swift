@@ -52,15 +52,15 @@ struct OtborApp: App {
                 // В тексте ⌘Z отменяет набор, во всех остальных местах последнее решение.
                 Button(library.undoTitle.map { "Отменить: \($0.lowercased())" } ?? "Отменить") {
                     if !editText({ $0.undo() }) { library.undo() }
-                }.keyboardShortcut("z")
+                }.keyboardShortcut("z").disabled(library.timelineDraft != nil)
                 Button(library.redoTitle.map { "Повторить: \($0.lowercased())" } ?? "Повторить") {
                     if !editText({ $0.redo() }) { library.redo() }
-                }.keyboardShortcut("z", modifiers: [.command, .shift])
+                }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(library.timelineDraft != nil)
             }
             CommandGroup(after: .toolbar) {
                 Toggle("Панель Claude", isOn: $showClaude).keyboardShortcut("j").disabled(!library.isStarted)
                 Toggle("Чёрный фон (B)", isOn: Binding(get: { library.blackBackground }, set: { library.blackBackground = $0 }))
-                Button("Поиск") { library.openSearch(&searching) }.keyboardShortcut("f").disabled(!library.isStarted)
+                Button("Поиск") { library.openSearch(&searching) }.keyboardShortcut("f").disabled(!library.isStarted || library.timelineDraft != nil)
                 Toggle("Сразу включать клип", isOn: $autoplay)
             }
             CommandMenu("Клип") {
@@ -86,7 +86,7 @@ struct OtborApp: App {
     }
 
     /// На экране структуры решать ещё нечего.
-    private var canDecide: Bool { library.isStarted && library.selected != nil }
+    private var canDecide: Bool { library.isStarted && library.selected != nil && library.timelineDraft == nil }
 
     /// Если курсор в тексте, отмена относится к набору. Возвращает true, когда команда ушла туда.
     private func editText(_ command: (UndoManager) -> Void) -> Bool {

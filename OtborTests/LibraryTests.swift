@@ -512,4 +512,39 @@ struct LibraryTests {
         again.exportTimeline()
         #expect(again.timelineDraft?.frame == Rational(1001, 30000) && again.timelineDraft?.rates.usual == Rational(1, 25))
     }
+
+    /// В «Одобрено» клипы уже лежали, решений не было: частота всё равно запоминается. 59,94 есть в списке, даже если таких клипов меньшинство.
+    @Test func timelineRateIsRememberedWithoutDecisions() async throws {
+        let t = try TempArchive([:])
+        try FileManager.default.createDirectory(at: t.archive.url("Одобрено"), withIntermediateDirectories: true)
+        try await TestMovie.write(to: t.archive.url("Одобрено/a.mov"), seconds: 1, fps: 25)
+        let library = try await open(t)
+        library.showInFinder = { _ in }
+        library.exportTimeline()
+        #expect(library.timelineDraft?.options.contains(Rational(1001, 60000)) == true)
+        library.timelineDraft?.pick(Rational(1, 50))
+        library.saveTimeline()
+        #expect(try t.archive.load().timelineFrame == Rational(1, 50))
+        let again = try await open(t)
+        again.exportTimeline()
+        #expect(again.timelineDraft?.frame == Rational(1, 50))
+    }
+
+    /// Пока открыта панель таймлайна, ⌘Z не трогает решения под ней.
+    @Test func undoWaitsForTimelinePanel() async throws {
+        let t = try TempArchive([:])
+        try await TestMovie.write(to: t.archive.url("a.mov"), seconds: 1, fps: 25)
+        let library = try await open(t)
+        library.approve()
+        library.exportTimeline()
+        library.undo()
+        #expect(t.exists("Одобрено/a.mov") && library.timelineDraft?.rates.pieces == 1)
+        library.timelineDraft = nil
+        library.undo()
+        #expect(t.exists("a.mov") && library.count(.approved) == 0)
+        library.filter = .approved
+        library.redo()
+        library.exportTimeline()
+        #expect(library.timelineDraft != nil)
+    }
 }

@@ -202,11 +202,10 @@ struct TimelineTests {
     @Test func slowMotionGetsRateResolveOpens() {
         #expect(FrameRates.timelineFrame(for: Rational(1, 240)) == Rational(1, 60))
         #expect(FrameRates.timelineFrame(for: Rational(1, 200)) == Rational(1, 50))
-        #expect(FrameRates.timelineFrame(for: Rational(1001, 240000)) == f29)
+        #expect(FrameRates.timelineFrame(for: Rational(1001, 240000)) == f59)
         #expect(FrameRates.timelineFrame(for: Rational(1, 15)) == Rational(1, 30))
         #expect(FrameRates.timelineFrame(for: Rational(1, 120)) == Rational(1, 120))
-        #expect(FrameRates.timeline.map(FrameRates.title) == ["23,976", "24", "25", "29,97", "30", "50", "60"])
-        #expect(FrameRates.title(f59) == "59,94")
+        #expect(FrameRates.timeline.map(FrameRates.title) == ["23,976", "24", "25", "29,97", "30", "50", "59,94", "60"])
     }
 
     @Test func chosenRateBecomesSequenceFormat() throws {
@@ -227,22 +226,32 @@ struct TimelineTests {
         for source in [f23, f25, f29, f59, Rational(1, 60), Rational(1, 240)] {
             let last = 600 * source.seconds
             let marks = [(89.0, 270.0), (0, 1), (1, 2), (7, 311), (599, 600), (400, 600), (593, 598)].map { ($0.0 * source.seconds, $0.1 * source.seconds) }
-            for frame in FrameRates.timeline + [f59] {
+            for frame in FrameRates.timeline {
                 let xml = FCPXML.make([video(source, marks)], root: URL(filePath: "/a"), name: "T", frame: frame).xml
                 let pieces = try XMLDocument(xmlString: xml).nodes(forXPath: "//spine/asset-clip").compactMap { $0 as? XMLElement }
                 #expect(pieces.count == marks.count)
                 var position = 0.0
                 for (piece, mark) in zip(pieces, marks) {
                     let start = seconds(piece.attribute(forName: "start")?.stringValue), length = seconds(piece.attribute(forName: "duration")?.stringValue)
-                    // У самого конца файла запаса нет: там может не хватить доли кадра исходника.
-                    let lost = mark.1 > last - 1e-6 ? source.seconds : 0
-                    #expect(start <= mark.0 + 1e-6 && start + length >= mark.1 - lost - 1e-6, "\(source) \(frame) \(mark)")
-                    #expect(length < mark.1 - mark.0 + frame.seconds + 1e-6 && start >= 0 && start + length <= last + 1e-6, "\(source) \(frame) \(mark)")
+                    // У конца файла последний кадр может быть короче, но свой кадр таймлайна у него есть.
+                    let lost = mark.1 > last - 1e-6 ? max(0, source.seconds - frame.seconds) : 0
+                    #expect(start > mark.0 - frame.seconds - 1e-6 && start <= mark.0 + 1e-6 && start + length >= mark.1 - lost - 1e-6, "\(source) \(frame) \(mark)")
+                    #expect(length < mark.1 - mark.0 + frame.seconds + 1e-6 && start >= 0 && start + length <= last + source.seconds * 0.0011, "\(source) \(frame) \(mark)")
                     #expect(abs(length / frame.seconds - (length / frame.seconds).rounded()) < 1e-6)
                     #expect(abs(seconds(piece.attribute(forName: "offset")?.stringValue) - position) < 1e-6)
                     position += length
                 }
             }
+        }
+        // Последний кадр клипа 25 к/с на таймлайне 60: он сам, без предыдущего.
+        let tail = FCPXML.make([video(f25, [(599 * 0.04, 24)])], root: URL(filePath: "/a"), name: "T", frame: Rational(1, 60)).xml
+        #expect(tail.contains("start=\"599/25s\" duration=\"1/30s\""))
+        // Клип целиком остаётся в пределах файла.
+        for frame in FrameRates.timeline {
+            let xml = FCPXML.make([video(f29)], root: URL(filePath: "/a"), name: "T", frame: frame).xml
+            let piece = try #require(try XMLDocument(xmlString: xml).nodes(forXPath: "//spine/asset-clip").first as? XMLElement)
+            let length = seconds(piece.attribute(forName: "duration")?.stringValue)
+            #expect(seconds(piece.attribute(forName: "start")?.stringValue) == 0 && length <= 20.02 + 1e-6 && length > 20.02 - frame.seconds)
         }
         // Тот самый кусок с проверки в Resolve: 182 кадра 29,97 на таймлайне 25.
         let xml = FCPXML.make([video(f29, [(89 * f29.seconds, 271 * f29.seconds)])], root: URL(filePath: "/a"), name: "T", frame: f25).xml

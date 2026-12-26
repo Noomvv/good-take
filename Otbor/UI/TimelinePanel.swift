@@ -10,7 +10,7 @@ struct TimelinePanel: View {
             Color.black.opacity(0.35).contentShape(.rect).onTapGesture { library.timelineDraft = nil }
             VStack(alignment: .leading, spacing: 0) {
                 Text("Таймлайн для Resolve").font(.system(size: 22, weight: .bold))
-                Text("\(title), \(plural(draft.rates.pieces, "отрезок", "отрезка", "отрезков"))")
+                Text("\(title), \(plural(rates.pieces, "отрезок", "отрезка", "отрезков"))")
                     .font(.system(size: 14)).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.middle).padding(.top, 4)
 
                 Text("Кадров в секунду").font(.system(size: 15, weight: .semibold)).padding(.top, 22)
@@ -49,6 +49,9 @@ struct TimelinePanel: View {
         }
     }
 
+    /// Папку могли поменять в Finder, пока панель открыта.
+    private var rates: FCPXML.Rates { FCPXML.rates(library.timelineClips(draft.scope)) ?? draft.rates }
+
     private var title: String {
         switch draft.scope {
         case .all: "Всё годное"
@@ -58,8 +61,9 @@ struct TimelinePanel: View {
     }
 
     private var hint: String {
-        let source = FrameRates.title(draft.rates.source)
-        let text = draft.rates.isMixed ? "В клипах частота разная, чаще всего \(source)." : "У клипов частота \(source)."
-        return draft.rates.usual == draft.rates.source ? text : text + " Для таймлайна подойдёт \(FrameRates.title(draft.rates.usual))."
+        let rates = rates
+        let source = FrameRates.title(rates.source)
+        let text = rates.isMixed ? "В клипах частота разная, чаще всего \(source)." : "У клипов частота \(source)."
+        return rates.usual == rates.source ? text : text + " Для таймлайна подойдёт \(FrameRates.title(rates.usual))."
     }
 }

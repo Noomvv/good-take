@@ -569,7 +569,8 @@ final class Library {
     }
 
     func undo() {
-        guard var change = undoStack.last, let extras = restore(change.before, from: change.after, change.extras) else { return }
+        // Под панелью таймлайна ничего не меняем: она закрывает клипы.
+        guard timelineDraft == nil, var change = undoStack.last, let extras = restore(change.before, from: change.after, change.extras) else { return }
         change.extras = extras
         undoStack.removeLast()
         redoStack.append(change)
@@ -577,7 +578,7 @@ final class Library {
     }
 
     func redo() {
-        guard var change = redoStack.last, let extras = restore(change.after, from: change.before, change.extras) else { return }
+        guard timelineDraft == nil, var change = redoStack.last, let extras = restore(change.after, from: change.before, change.extras) else { return }
         change.extras = extras
         redoStack.removeLast()
         undoStack.append(change)
@@ -745,6 +746,7 @@ final class Library {
         timelineDraft = nil
         if draft.isPicked, draft.frame != timelineFrame {
             timelineFrame = draft.frame
+            touched = true
             saveNow()
         }
         writeTimeline(draft.scope, frame: draft.frame)
