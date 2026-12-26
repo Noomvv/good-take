@@ -671,9 +671,9 @@ final class Library {
         probeTask = Task {
             // Выбранный клип важнее остальных, его показывают прямо сейчас.
             while !Task.isCancelled {
-                let pending = clips.filter { $0.playable == nil && !$0.isMissing }
+                let pending = clips.filter(\.needsProbe)
                 guard !pending.isEmpty else { return }
-                let batch = ([selected].compactMap { $0 }.filter { $0.playable == nil && !$0.isMissing }
+                let batch = ([selected].compactMap { $0 }.filter(\.needsProbe)
                     + pending.filter { $0.id != selectedID }).prefix(4)
                 await withTaskGroup(of: (Clip.ID, String, MediaInfo).self) { group in
                     for clip in batch {
@@ -689,6 +689,7 @@ final class Library {
                         clips[i].sourceStart = info.sourceStart
                         clips[i].hasAudio = info.hasAudio
                         clips[i].playable = info.playable
+                        clips[i].pictureLength = clips[i].kind == .video ? true : nil
                         if clips[i].status == .approved { queueFrames(id) }
                     }
                 }

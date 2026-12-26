@@ -566,4 +566,35 @@ struct LibraryTests {
         let xml = FCPXML.make(library.timelineClips(.all), root: t.archive.root, name: "T").xml
         #expect(xml.contains("start=\"0s\" duration=\"2s\" tcFormat"))
     }
+
+    /// Разметка старой версии: длина вместе с хвостом звука. Она исправляется сама, решения и отрезки остаются.
+    @Test func oldLengthIsReadAgain() async throws {
+        let t = try TempArchive([:])
+        try await TestMovie.write(to: t.archive.url("a.mov"), seconds: 2, fps: 25, sound: 2.12)
+        let library = try await open(t)
+        library.setIn(1)
+        library.setOut(1.8)
+        library.saveSegment(at: 1.8)
+        library.approve()
+        library.close()
+
+        var old = try t.archive.load().clips
+        #expect(old[0].pictureLength == true)
+        old[0].duration = 2.12
+        old[0].pictureLength = nil
+        old[0].note = "закат"
+        old[0].segments[0].end = 2.12
+        try t.archive.save(old)
+
+        let again = try await open(t)
+        try await wait { again.clips.allSatisfy { !$0.needsProbe } }
+        let clip = try #require(again.clips.first)
+        #expect(abs((clip.duration ?? 0) - 2) < 0.001 && clip.playable == true)
+        #expect(clip.status == .approved && clip.note == "закат" && clip.path == old[0].path)
+        #expect(clip.segments.map(\.id) == old[0].segments.map(\.id) && clip.segments[0].end == 2.12)
+        // Отрезок до конца звука в таймлайне кончается вместе с картинкой.
+        #expect(FCPXML.make(again.timelineClips(.all), root: t.archive.root, name: "T").xml.contains("start=\"1s\" duration=\"1s\" tcFormat"))
+        try await wait { (try? t.archive.load().clips.first?.pictureLength) == true }
+        #expect(abs((try t.archive.load().clips[0].duration ?? 0) - 2) < 0.001)
+    }
 }

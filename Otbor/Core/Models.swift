@@ -78,11 +78,14 @@ struct Clip: Codable, Identifiable, Equatable {
     var hasAudio: Bool?
     /// false: macOS не умеет открывать этот формат.
     var playable: Bool?
+    /// Длина посчитана по картинке. В старой разметке отметки нет, а длина бывает вместе с хвостом звука: такие видео читаем ещё раз.
+    var pictureLength: Bool?
     /// Файл пропал с диска (например, папка «Удалить» уже очищена).
     var missing: Bool?
 
     var name: String { (path as NSString).lastPathComponent }
     var isMissing: Bool { missing == true }
+    var needsProbe: Bool { !isMissing && (playable == nil || (kind == .video && playable == true && pictureLength != true)) }
     var isDraft: Bool { status == .new && !segments.isEmpty }
     var fps: Double { frameDuration.map { 1 / $0.seconds } ?? 25 }
     var frameSeconds: Double { frameDuration?.seconds ?? 0.04 }
