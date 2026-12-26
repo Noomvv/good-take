@@ -1,4 +1,4 @@
-import Foundation
+import AVFoundation
 import Testing
 @testable import Otbor
 
@@ -546,5 +546,24 @@ struct LibraryTests {
         library.redo()
         library.exportTimeline()
         #expect(library.timelineDraft != nil)
+    }
+
+    /// Звук длиннее картинки: клип и кусок на таймлайне кончаются вместе с картинкой.
+    @Test func soundLongerThanPicture() async throws {
+        let t = try TempArchive([:])
+        try await TestMovie.write(to: t.archive.url("a.mov"), seconds: 2, fps: 25, sound: 2.12)
+        let whole = try await AVURLAsset(url: t.archive.url("a.mov")).load(.duration).seconds
+        #expect(abs(whole - 2.12) < 0.01)
+        let library = try await open(t)
+        #expect(library.selected?.hasAudio == true && abs((library.selected?.duration ?? 0) - 2) < 0.001)
+        library.setIn(1)
+        library.setOut(2.1)
+        library.saveSegment(at: 2.1)
+        #expect((library.clips[0].segments.first?.end ?? 9) <= 2.001)
+        if let id = library.clips[0].segments.first?.id { library.deleteSegment(id) }
+        #expect(library.clips[0].segments.isEmpty)
+        library.approve()
+        let xml = FCPXML.make(library.timelineClips(.all), root: t.archive.root, name: "T").xml
+        #expect(xml.contains("start=\"0s\" duration=\"2s\" tcFormat"))
     }
 }

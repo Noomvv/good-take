@@ -44,6 +44,10 @@ enum MediaProbe {
             info.width = Int(abs(shown.width).rounded())
             info.height = Int(abs(shown.height).rounded())
             info.frameDuration = FrameRates.frameDuration(fps: Double(fps))
+            // Звук бывает длиннее картинки. Клип кончается там, где кончается картинка: дальше в монтаже чёрный кадр.
+            if let range = try? await track.load(.timeRange), range.end.isNumeric, range.end.seconds > 0 {
+                info.duration = min(info.duration ?? .infinity, range.end.seconds)
+            }
         }
         info.sourceStart = await startTimecode(asset)
         return info

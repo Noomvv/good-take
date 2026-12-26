@@ -113,7 +113,8 @@ enum FCPXML {
                     } else {
                         // Начинаем раньше, но с целого кадра клипа: доли кадра Resolve округляет по-своему, и конец снова не помещается.
                         first = max(0, item.frames - Int64((Double(length) * ratio - 1e-6).rounded(.up)))
-                        length = max(1, min(length, Int64((Double(item.frames - first) / ratio + 1e-6).rounded(.down))))
+                        // И занимаем всё место до конца файла: иначе последний отмеченный кадр может не попасть на таймлайн.
+                        length = max(1, Int64((Double(item.frames - first) / ratio + 1e-6).rounded(.down)))
                     }
                 }
                 let attributes = "ref=\"\(assetID)\" name=\"\(title)\" offset=\"\(time(main.frame * position))\" start=\"\(time(origin + frame * first))\" duration=\"\(time(main.frame * length))\" tcFormat=\"NDF\""
