@@ -233,10 +233,11 @@ struct TimelineTests {
                 var position = 0.0
                 for (piece, mark) in zip(pieces, marks) {
                     let start = seconds(piece.attribute(forName: "start")?.stringValue), length = seconds(piece.attribute(forName: "duration")?.stringValue)
-                    // У конца файла последний кадр может быть короче, но свой кадр таймлайна у него есть.
-                    let lost = mark.1 > last - 1e-6 ? max(0, source.seconds - frame.seconds) : 0
-                    #expect(start > mark.0 - frame.seconds - 1e-6 && start <= mark.0 + 1e-6 && start + length >= mark.1 - lost - 1e-6, "\(source) \(frame) \(mark)")
-                    #expect(length < mark.1 - mark.0 + frame.seconds + 1e-6 && start >= 0 && start + length <= last + source.seconds * 0.0011, "\(source) \(frame) \(mark)")
+                    // У конца файла может не войти часть последнего кадра, а начало уйти раньше на кадр таймлайна, округлённый до кадров клипа.
+                    let lost = mark.1 > last - 1e-6 ? source.seconds : 0
+                    #expect(start > mark.0 - frame.seconds - source.seconds - 1e-6 && start <= mark.0 + 1e-6 && start + length >= mark.1 - lost - 1e-6, "\(source) \(frame) \(mark)")
+                    #expect(length < mark.1 - mark.0 + frame.seconds + 1e-6 && start >= 0 && start + length <= last + 1e-6, "\(source) \(frame) \(mark)")
+                    #expect(abs(start / source.seconds - (start / source.seconds).rounded()) < 1e-6, "\(source) \(frame) \(mark)")
                     #expect(abs(length / frame.seconds - (length / frame.seconds).rounded()) < 1e-6)
                     #expect(abs(seconds(piece.attribute(forName: "offset")?.stringValue) - position) < 1e-6)
                     position += length
@@ -246,6 +247,9 @@ struct TimelineTests {
         // Последний кадр клипа 25 к/с на таймлайне 60: он сам, без предыдущего.
         let tail = FCPXML.make([video(f25, [(599 * 0.04, 24)])], root: URL(filePath: "/a"), name: "T", frame: Rational(1, 60)).xml
         #expect(tail.contains("start=\"599/25s\" duration=\"1/30s\""))
+        // Это проверено в Resolve: 29,97 до конца файла и один последний кадр на таймлайне 25. С долями кадра или за концом файла там чёрный кадр.
+        let ends = FCPXML.make([video(f29, [(569 * f29.seconds, 600 * f29.seconds), (599 * f29.seconds, 600 * f29.seconds)])], root: URL(filePath: "/a"), name: "T", frame: f25).xml
+        #expect(ends.contains("start=\"71071/3750s\" duration=\"26/25s\"") && ends.contains("start=\"299299/15000s\" duration=\"1/25s\""))
         // Клип целиком остаётся в пределах файла.
         for frame in FrameRates.timeline {
             let xml = FCPXML.make([video(f29)], root: URL(filePath: "/a"), name: "T", frame: frame).xml

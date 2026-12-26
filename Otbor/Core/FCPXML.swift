@@ -97,29 +97,26 @@ enum FCPXML {
                 ? [(0, Double(item.frames) * frame.seconds, clip.note)]
                 : clip.segments.map { ($0.start, $0.end, $0.note.isEmpty ? clip.note : $0.note) }
             for (start, end, note) in ranges {
-                let first = min(max(0, Int64((start / frame.seconds).rounded())), item.frames - 1)
+                var first = min(max(0, Int64((start / frame.seconds).rounded())), item.frames - 1)
                 let last = min(max(first + 1, Int64((end / frame.seconds).rounded())), item.frames)
                 // Длительность на таймлайне должна попадать в его сетку кадров, а не в сетку клипа.
                 // Округляем вверх, чтобы отмеченное вошло целиком.
                 let ratio = main.frame.seconds / frame.seconds
                 var length = max(1, Int64((Double(last - first) / ratio - 0.001).rounded(.up)))
-                var begin = frame * first
                 let room = Double(item.frames - first)
-                if Double(length) * ratio > room + 0.001 {
-                    // Файл кончается раньше. Если и без последнего кадра таймлайна виден каждый отмеченный кадр, убираем его.
-                    let fitting = Int64((room / ratio + 0.001).rounded(.down))
-                    let shifted = frame * item.frames + main.frame * -length
+                if Double(length) * ratio > room + 1e-6 {
+                    // Файл кончается раньше. Кусок, который хоть немного выходит за конец, Resolve обрезает на кадр и оставляет на его месте чёрный.
+                    let fitting = Int64((room / ratio + 1e-6).rounded(.down))
                     if Double(fitting - 1) * ratio >= Double(last - first - 1) - 0.001 {
+                        // И без последнего кадра таймлайна виден каждый отмеченный кадр.
                         length = fitting
-                    } else if shifted.seconds >= 0 {
-                        // Иначе прижимаем кусок к концу файла: начало сдвинется меньше чем на кадр таймлайна.
-                        begin = shifted
                     } else {
-                        begin = Rational(0)
-                        length = max(1, min(length, Int64((Double(item.frames) / ratio + 0.001).rounded(.down))))
+                        // Начинаем раньше, но с целого кадра клипа: доли кадра Resolve округляет по-своему, и конец снова не помещается.
+                        first = max(0, item.frames - Int64((Double(length) * ratio - 1e-6).rounded(.up)))
+                        length = max(1, min(length, Int64((Double(item.frames - first) / ratio + 1e-6).rounded(.down))))
                     }
                 }
-                let attributes = "ref=\"\(assetID)\" name=\"\(title)\" offset=\"\(time(main.frame * position))\" start=\"\(time(origin + begin))\" duration=\"\(time(main.frame * length))\" tcFormat=\"NDF\""
+                let attributes = "ref=\"\(assetID)\" name=\"\(title)\" offset=\"\(time(main.frame * position))\" start=\"\(time(origin + frame * first))\" duration=\"\(time(main.frame * length))\" tcFormat=\"NDF\""
                 spine += note.isEmpty
                     ? "                        <asset-clip \(attributes)/>\n"
                     : "                        <asset-clip \(attributes)>\n                            <note>\(escape(note))</note>\n                        </asset-clip>\n"
