@@ -25,7 +25,7 @@ struct Sidebar: View {
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                 .help("Открыть другую папку (⌘O)")
                 Spacer(minLength: 0)
-                Button { searching.toggle() } label: { Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .semibold)) }
+                Button { if !searching { library.searchField.open() }; searching.toggle() } label: { Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .semibold)) }
                     .buttonStyle(IconStyle(active: !library.search.isEmpty)).help("Поиск (⌘F)").accessibilityLabel("Поиск")
             }
             .padding(.leading, 20).padding(.trailing, 14)
@@ -36,7 +36,7 @@ struct Sidebar: View {
 
             if searching {
                 HStack(spacing: 6) {
-                    InputField(prompt: "Имя, папка или заметка", text: $library.search, size: 14,
+                    InputField(prompt: "Имя, папка или заметка", text: $library.search, link: library.searchField, size: 14,
                                onFocus: { searchFocused = $0 }, onSubmit: { releaseFocus() }, onExit: { searching = false })
                     Button { searching = false } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }
                         .buttonStyle(.plain).foregroundStyle(Theme.secondary).accessibilityLabel("Закрыть поиск")
@@ -81,7 +81,7 @@ struct Sidebar: View {
         }
         .onChange(of: library.archive?.root) { manual = [:] }
         .onChange(of: library.filter) { manual = [:] }
-        .onChange(of: searching) { _, on in if !on { library.search = ""; releaseFocus() } }
+        .onChange(of: searching) { _, on in if !on { library.searchField.settle(); library.search = ""; releaseFocus() } }
     }
 
     // MARK: Строки

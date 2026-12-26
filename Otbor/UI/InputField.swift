@@ -1,10 +1,35 @@
 import SwiftUI
 
+/// Связь поля с теми, кто его открывает. Между открытием и курсором в поле проходит несколько мгновений,
+/// и всё набранное за это время принадлежит полю, а не просмотрщику.
+@MainActor
+final class FieldLink {
+    fileprivate(set) weak var field: NSTextField?
+    private var deadline: Date?
+
+    /// Поле открыли, а курсор в нём ещё не закрепился. Срок нужен на случай, если поле так и не появится.
+    var isAwaited: Bool { deadline.map { $0 > .now } ?? false }
+    var isFocused: Bool { field?.currentEditor() != nil }
+
+    func open() { deadline = .now + 1 }
+    func settle() { deadline = nil }
+
+    /// Ставит курсор в поле, которое уже на экране.
+    @discardableResult func focus(selectAll: Bool) -> Bool {
+        guard let field, let window = field.window else { return false }
+        if !isFocused { window.makeFirstResponder(field) }
+        guard let editor = field.currentEditor() else { return false }
+        editor.selectedRange = selectAll ? NSRange(location: 0, length: editor.string.utf16.count) : NSRange(location: editor.string.utf16.count, length: 0)
+        return true
+    }
+}
+
 /// Строка ввода, которая сама забирает курсор, когда появляется.
 /// `@FocusState` в `onAppear` здесь не годится: на экране курсор вместо неё вставал в заметку к клипу.
 struct InputField: NSViewRepresentable {
     var prompt: String
     @Binding var text: String
+    var link: FieldLink
     var size: CGFloat
     var onFocus: (Bool) -> Void
     var onSubmit: () -> Void
@@ -12,18 +37,20 @@ struct InputField: NSViewRepresentable {
 
     final class Field: NSTextField {
         var onFocus: (Bool) -> Void = { _ in }
+        var link: FieldLink?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard window != nil else { return }
+            link?.field = self
             DispatchQueue.main.async { [weak self] in self?.takeFocus() }
             // Курсор мог уйти в другое поле, пока панель достраивалась.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.takeFocus() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.takeFocus(); self?.link?.settle() }
         }
 
         private func takeFocus() {
-            guard let window, currentEditor() == nil else { return }
-            window.makeFirstResponder(self)
+            // Курсор встаёт в конец: набранное раньше не должно стереться.
+            if let link, link.field === self, !link.isFocused { link.focus(selectAll: false) }
         }
 
         override func becomeFirstResponder() -> Bool {
@@ -57,6 +84,7 @@ struct InputField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Field {
         let field = Field(string: text)
+        field.link = link
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none

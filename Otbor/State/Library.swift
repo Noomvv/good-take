@@ -40,7 +40,15 @@ final class Library {
     var errorMessage: String?
     var notice: Notice?
     /// Текст в поле «В какую папку». nil: поле закрыто.
-    var folderQuery: String? { didSet { if folderQuery != oldValue { folderChoice = 0 } } }
+    var folderQuery: String? {
+        didSet {
+            if folderQuery != oldValue { folderChoice = 0 }
+            if oldValue == nil, folderQuery != nil { folderField.open() }
+            if folderQuery == nil { folderField.settle() }
+        }
+    }
+    @ObservationIgnored let folderField = FieldLink()
+    @ObservationIgnored let searchField = FieldLink()
     private(set) var folderChoice = 0
     /// Курсор стоит в поле папки: стрелки выбирают вариант, а не клип.
     @ObservationIgnored var folderFieldActive = false
@@ -246,6 +254,13 @@ final class Library {
         guard count(inFolder: name) == 0 else { return }
         folders.removeAll { $0 == name }
         saveNow()
+    }
+
+    /// Повторный ⌘F возвращает курсор в открытый поиск.
+    func openSearch(_ isOpen: inout Bool) {
+        if isOpen, searchField.focus(selectAll: true) { return }
+        searchField.open()
+        isOpen = true
     }
 
     /// Подходящие папки и предложение создать новую. Enter выбирает `folderChoice`.

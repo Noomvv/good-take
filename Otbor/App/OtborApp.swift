@@ -60,7 +60,7 @@ struct OtborApp: App {
             CommandGroup(after: .toolbar) {
                 Toggle("Панель Claude", isOn: $showClaude).keyboardShortcut("j").disabled(!library.isStarted)
                 Toggle("Чёрный фон (B)", isOn: Binding(get: { library.blackBackground }, set: { library.blackBackground = $0 }))
-                Button("Поиск") { searching = true }.keyboardShortcut("f").disabled(!library.isStarted)
+                Button("Поиск") { library.openSearch(&searching) }.keyboardShortcut("f").disabled(!library.isStarted)
                 Toggle("Сразу включать клип", isOn: $autoplay)
             }
             CommandMenu("Клип") {
@@ -110,7 +110,9 @@ struct WindowChrome: NSViewRepresentable {
         private var tokens: [NSObjectProtocol] = []
         private var isPlacing = false
         private var isScheduled = false
+        /// Окно переходит в полный экран или обратно: кнопки в это время не трогаем.
         private var isChangingScreen = false
+        private var screenChange = 0
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             tokens.forEach(NotificationCenter.default.removeObserver)
@@ -125,7 +127,7 @@ struct WindowChrome: NSViewRepresentable {
             for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
                 on(name, window) { $0.placeButtons() }
             }
-            for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] { on(name, window) { $0.isChangingScreen = true } }
+            for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] { on(name, window) { $0.beginScreenChange() } }
             for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] { on(name, window) { $0.isChangingScreen = false; $0.placeButtons() } }
             // Система возвращает кнопки в угол и сама, например когда меняется заголовок окна.
             let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0) }
@@ -137,6 +139,17 @@ struct WindowChrome: NSViewRepresentable {
             }
             placeButtons()
             DispatchQueue.main.async { [weak self] in self?.placeButtons() }
+        }
+
+        /// О сорванном переходе система сообщает только делегату окна, а он принадлежит SwiftUI. Поэтому ждём не дольше двух секунд.
+        private func beginScreenChange() {
+            isChangingScreen = true
+            screenChange += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, screenChange] in
+                guard let self, isChangingScreen, self.screenChange == screenChange else { return }
+                isChangingScreen = false
+                placeButtons()
+            }
         }
 
         /// Система двигает кнопки по одной, поэтому ждём, пока она закончит.

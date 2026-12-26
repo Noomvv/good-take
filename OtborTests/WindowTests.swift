@@ -66,6 +66,84 @@ struct WindowTests {
         #expect(t.exists("Одобрено/Закат/1.mov") && library.clips.allSatisfy { $0.note.isEmpty })
     }
 
+    private func key(_ code: UInt16, _ text: String, isRepeat: Bool = false, _ window: NSWindow) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                         characters: text, charactersIgnoringModifiers: text, isARepeat: isRepeat, keyCode: code)!
+    }
+
+    /// Сразу после F буквы X и цифры попадают в имя папки, а не отправляют клип в брак или в папку.
+    @Test func typingRightAfterFGoesToFolderName() async throws {
+        let t = try TempArchive(["1.mov": "1", "2.mov": "22"])
+        let defaults = MemoryDefaults()
+        let library = Library(defaults: defaults), player = PlayerModel()
+        let window = window(ContentView(library: library, player: player, claude: ClaudeSession(), showClaude: .constant(false), searching: .constant(false)).defaultAppStorage(defaults))
+        library.open(t.archive.root)
+        library.start()
+        try await Task.sleep(for: .milliseconds(500))
+        library.addFolder("Лес")
+        /// Как в программе: сначала маршрут клавиш, потом само окно.
+        func send(_ code: UInt16, _ text: String, isRepeat: Bool = false) {
+            let event = key(code, text, isRepeat: isRepeat, window)
+            if KeyRouter.handle(event, in: window, library, player) { return }
+            if let editor = window.firstResponder as? NSTextView { editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        }
+        // Поля ещё нет на экране.
+        send(3, "а")
+        send(3, "а", isRepeat: true)
+        send(7, "Ч")
+        send(18, "1")
+        #expect(library.folderQuery == "Ч1" && t.exists("1.mov"))
+        // Поле появилось и не стёрло набранное.
+        try await Task.sleep(for: .milliseconds(20))
+        send(7, "ч")
+        try await Task.sleep(for: .milliseconds(300))
+        send(7, "ч")
+        #expect(library.folderQuery == "Ч1чч" && focusedField(window) == "Имя папки")
+        // Курсор ушёл щелчком по кадру, а поле осталось открытым.
+        window.makeFirstResponder(nil)
+        send(7, "ч")
+        #expect(library.folderQuery == "Ч1ччч" && t.exists("1.mov") && library.clips.allSatisfy { $0.status == .new })
+        window.makeFirstResponder(nil)
+        send(53, "\u{1b}")
+        #expect(library.folderQuery == nil)
+        try await Task.sleep(for: .milliseconds(100))
+        send(7, "ч")
+        #expect(t.exists("Удалить/1.mov"))
+    }
+
+    /// То же для поиска. После Enter клавиши снова управляют просмотром, повторный ⌘F возвращает курсор.
+    @Test func typingRightAfterSearchGoesToSearch() async throws {
+        let t = try TempArchive(["1.mov": "1", "2.mov": "22"])
+        let defaults = MemoryDefaults()
+        let library = Library(defaults: defaults), player = PlayerModel()
+        let state = SearchState()
+        let window = window(SearchHost(state: state, library: library, player: player).defaultAppStorage(defaults))
+        library.open(t.archive.root)
+        library.start()
+        try await Task.sleep(for: .milliseconds(500))
+        library.openSearch(&state.isOpen)
+        #expect(KeyRouter.handle(key(7, "ч", window), in: window, library, player))
+        #expect(library.search == "ч" && t.exists("1.mov") && t.exists("2.mov"))
+        library.search = "mov"
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(focusedField(window) == "Имя, папка или заметка")
+        window.makeFirstResponder(nil)
+        library.openSearch(&state.isOpen)
+        #expect(focusedField(window) == "Имя, папка или заметка")
+        #expect((window.firstResponder as? NSTextView)?.selectedRange().length == 3)
+        window.makeFirstResponder(nil)
+        #expect(KeyRouter.handle(key(7, "ч", window), in: window, library, player))
+        #expect(t.exists("Удалить/1.mov") && library.search == "mov")
+    }
+
+    @Observable final class SearchState { var isOpen = false }
+    private struct SearchHost: View {
+        @Bindable var state: SearchState
+        var library: Library
+        var player: PlayerModel
+        var body: some View { ContentView(library: library, player: player, claude: ClaudeSession(), showClaude: .constant(false), searching: $state.isOpen) }
+    }
+
     @Test func searchTakesFocus() async throws {
         let t = try TempArchive(["1.mov": "1"])
         let defaults = MemoryDefaults()
@@ -100,5 +178,21 @@ struct WindowTests {
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
         #expect(places().map(\.minX) == [30, 52, 74] && places()[0].midY == 800 - 28 - 7)
+    }
+
+    /// macOS сорвала переход в полный экран: кнопки всё равно остаются в панели.
+    @Test func failedFullScreenKeepsButtons() async throws {
+        let window = window(Color.black.background(WindowChrome()))
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+        window.title = "Архив"
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(2200))
+        #expect(window.standardWindowButton(.closeButton)?.frame.minX == 30)
+        window.title = "Другой"
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(window.standardWindowButton(.closeButton)?.frame.minX == 30)
     }
 }

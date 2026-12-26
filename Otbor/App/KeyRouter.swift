@@ -13,12 +13,47 @@ final class KeyRouter {
     }
 
     static func handle(_ event: NSEvent, _ library: Library, _ player: PlayerModel) -> Bool {
-        guard library.archive != nil, library.errorMessage == nil,
-              let window = event.window, window.isKeyWindow, window.canBecomeMain, window.attachedSheet == nil, !(window is NSPanel),
-              !(window.firstResponder is NSText) || chooseFolder(event, library), !(window.firstResponder is TerminalView)
+        guard let window = event.window, window.isKeyWindow, window.canBecomeMain, window.attachedSheet == nil, !(window is NSPanel) else { return false }
+        return handle(event, in: window, library, player)
+    }
+
+    static func handle(_ event: NSEvent, in window: NSWindow, _ library: Library, _ player: PlayerModel) -> Bool {
+        guard library.archive != nil, library.errorMessage == nil else { return false }
+        if let handled = type(event, in: window, library) { return handled }
+        guard !(window.firstResponder is NSText) || chooseFolder(event, library), !(window.firstResponder is TerminalView)
         else { return false }
         if window.firstResponder is NSText { return true }
         return perform(event.keyCode, event.modifierFlags, isRepeat: event.isARepeat, library, player)
+    }
+
+    /// Клавиши открытого поля, в котором нет курсора. nil: такого поля нет, false: курсор поставлен, событие получит само поле.
+    static func type(_ event: NSEvent, in window: NSWindow, _ library: Library) -> Bool? {
+        guard library.isStarted, event.modifierFlags.isDisjoint(with: [.command, .control]) else { return nil }
+        let link: FieldLink
+        if library.searchField.isAwaited {
+            link = library.searchField
+        } else if library.folderQuery != nil, library.folderField.isAwaited || !(window.firstResponder is NSText || window.firstResponder is TerminalView) {
+            link = library.folderField
+        } else {
+            return nil
+        }
+        if link.isFocused { return nil }
+        // Клавишу, которой открыли поле, ещё держат.
+        if event.isARepeat { return true }
+        let isFolder = link === library.folderField
+        if isFolder, [36, 76, 53, 125, 126].contains(event.keyCode) {
+            switch event.keyCode {
+            case 53: library.folderQuery = nil
+            case 125, 126: library.moveFolderChoice(event.keyCode == 125 ? 1 : -1)
+            default: library.choose()
+            }
+            return true
+        }
+        if link.focus(selectAll: false) { return false }
+        // Поле ещё не на экране: набранное дождётся его в тексте.
+        let typed = String(String.UnicodeScalarView((event.characters ?? "").unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value) }))
+        if isFolder { library.folderQuery? += typed } else { library.search += typed }
+        return true
     }
 
     /// В поле «В какую папку» стрелки вверх и вниз выбирают вариант.
@@ -49,6 +84,8 @@ final class KeyRouter {
             return true
         }
         guard flags.isEmpty else { return false }
+        // Пока открыто поле папки, буквы и цифры не команды.
+        if library.folderQuery != nil, ![36, 76, 53].contains(keyCode) { return true }
 
         // Удержание повторяет только навигацию: зажатый X не должен отправить в брак весь архив.
         switch keyCode {
