@@ -365,4 +365,43 @@ struct LibraryTests {
         try await wait { again.framesInWork == 0 }
         #expect(try FileManager.default.contentsOfDirectory(atPath: t.archive.url("_Отбор/кадры").path).count == 1)
     }
+
+    @Test func sharedSidecarLeavesRejectedWithItsClip() async throws {
+        let t = try TempArchive(["I.HEIC": "h", "I.MOV": "vv", "I.AAE": "a", "z.mov": "zzz"])
+        let library = try await open(t)
+        for name in ["I.HEIC", "I.MOV"] { select(name, library); library.reject() }
+        #expect(t.exists("Удалить/I.AAE"))
+
+        library.filter = .rejected
+        select("I.HEIC", library)
+        library.approve()
+        #expect(t.exists("Одобрено/I.HEIC") && t.exists("Одобрено/I.AAE") && t.exists("Удалить/I.MOV") && !t.exists("Удалить/I.AAE"))
+        library.undo()
+        #expect(t.exists("Удалить/I.HEIC") && t.exists("Удалить/I.AAE"))
+
+        select("I.HEIC", library)
+        library.returnToNew()
+        #expect(t.exists("I.HEIC") && t.exists("I.AAE") && t.exists("Удалить/I.MOV"))
+        // Пара возвращается следом и садится рядом под своим именем.
+        library.filter = .rejected
+        select("I.MOV", library)
+        library.returnToNew()
+        #expect(t.exists("I.MOV") && t.exists("I.AAE"))
+    }
+
+    @Test func redoAfterTakenPlaceKeepsSidecarWithApproved() async throws {
+        let t = try TempArchive(["I.HEIC": "h", "I.MOV": "vv", "I.AAE": "a", "z.mov": "zzz"])
+        let library = try await open(t)
+        select("I.HEIC", library)
+        library.approve()
+        select("I.MOV", library)
+        library.reject()
+        #expect(t.exists("Одобрено/I.AAE"))
+        try t.write("I.MOV", "другой файл")
+        library.undo()
+        #expect(t.read("I (2).MOV") == "vv" && t.exists("I (2).AAE") && t.read("I.MOV") == "другой файл")
+        library.redo()
+        #expect(t.read("Удалить/I.MOV") == "vv" && t.exists("Одобрено/I.AAE") && !t.exists("Удалить/I.AAE"))
+        #expect(t.read("I.MOV") == "другой файл")
+    }
 }

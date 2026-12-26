@@ -341,7 +341,14 @@ final class Library {
     /// Файлы той же съёмки: лежали рядом под одним именем с разными расширениями.
     private func twins(of clip: Clip) -> [Clip] {
         let stem = (clip.originalPath as NSString).deletingPathExtension
-        return clips.filter { $0.id != clip.id && !$0.isMissing && ($0.originalPath as NSString).deletingPathExtension == stem }
+        return clips.filter { $0.id != clip.id && $0.originalPath != clip.originalPath && !$0.isMissing && ($0.originalPath as NSString).deletingPathExtension == stem }
+    }
+
+    /// Перенос по правилам для спутников. Одобренная пара забирает общие спутники у брака.
+    private func move(_ clip: Clip, to path: String, _ status: Status, in archive: Archive) throws -> Archive.Moved {
+        let twins = twins(of: clip)
+        return try archive.move(clip.path, to: path, twins: twins.map(\.path),
+                                keeper: status == .rejected ? twins.first { $0.status == .approved }?.path : nil)
     }
 
     /// Сам перенос, выбор не меняет.
@@ -352,11 +359,9 @@ final class Library {
         after.folder = folder
         // Вернули в новые: пока клип не тронут, сам он обратно не уедет.
         after.held = status == .new && !clip.segments.isEmpty ? true : nil
-        let twins = twins(of: clip), moved: Archive.Moved
+        let moved: Archive.Moved
         do {
-            moved = try archive.move(clip.path, to: Archive.path(for: clip.originalPath, status: status, folder: folder),
-                                     twins: twins.map(\.path),
-                                     keeper: status == .rejected ? twins.first { $0.status == .approved }?.path : nil)
+            moved = try move(clip, to: Archive.path(for: clip.originalPath, status: status, folder: folder), status, in: archive)
             after.path = moved.path
         } catch {
             errorMessage = error.localizedDescription
@@ -537,10 +542,10 @@ final class Library {
         if target.path != source.path {
             do {
                 // Возвращаем ровно туда, где файл лежал, а не на место, вычисленное заново.
-                // Если файл с тех пор переложили в Finder, список спутников устарел, ищем их по имени.
+                // Файл с тех пор сменил место (переложили в Finder или прежнее было занято): список спутников устарел.
                 let moved = current.path == source.path
                     ? try archive.restore(current.path, to: target.path, extras: extras.map(\.reversed))
-                    : try archive.move(current.path, to: target.path, twins: twins(of: current).map(\.path))
+                    : try move(current, to: target.path, target.status, in: archive)
                 result.path = moved.path
                 extras = moved.extras
             } catch {

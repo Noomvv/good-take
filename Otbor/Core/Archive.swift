@@ -242,7 +242,8 @@ struct Archive {
     }
 
     /// Спутники клипа (субтитры дрона, XMP, XML камеры) едут вместе с ним, если не общие с другим исходником.
-    private func sidecars(of path: String) -> [Extra] {
+    /// - yielding: файлы, которые уступают клипу общие спутники.
+    private func sidecars(of path: String, yielding: Set<String> = []) -> [Extra] {
         let ns = path as NSString
         let folder = ns.deletingLastPathComponent
         let name = ns.lastPathComponent
@@ -253,6 +254,7 @@ struct Archive {
         let shared = names.contains { other in
             other != name && (other as NSString).deletingPathExtension == stem
                 && Archive.kind(forExtension: (other as NSString).pathExtension) != nil
+                && !yielding.contains((folder as NSString).appendingPathComponent(other))
         }
         return names.compactMap { other in
             let ext = (other as NSString).pathExtension.lowercased()
@@ -269,9 +271,12 @@ struct Archive {
     /// - twins: где лежат файлы той же съёмки (HEIC и MOV, RAW и JPG). С ними имя может совпадать, с чужими нет:
     ///   иначе потом не понять, чей спутник.
     /// - keeper: одобренный файл той же съёмки. Общие спутники уходят к нему, а не вместе с браком.
+    ///
+    /// Из «Удалить» клип забирает общие спутники с собой, даже если его пара остаётся там: папку потом очистят.
     func move(_ from: String, to wanted: String, twins: [String] = [], keeper: String? = nil) throws -> Moved {
         guard from != wanted else { return Moved(path: from, extras: []) }
-        let extras = sidecars(of: from).map { extra in
+        let leavesRejected = Archive.status(ofPath: from) == .rejected && Archive.status(ofPath: wanted) != .rejected
+        let extras = sidecars(of: from, yielding: leavesRejected ? Set(twins) : []).map { extra in
             var extra = extra
             if let keeper, !extra.isOwn { extra.fixed = (keeper as NSString).deletingPathExtension + extra.suffix }
             return extra
