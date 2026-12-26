@@ -1,0 +1,104 @@
+import SwiftUI
+import Testing
+@testable import Otbor
+
+/// Окно целиком, но на экран оно не выводится.
+@MainActor @Suite(.serialized)
+struct WindowTests {
+    /// SwiftUI ставит курсор только в активном окне.
+    private final class KeyWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+        override var canBecomeKey: Bool { true }
+    }
+
+    private func window(_ view: some View) -> NSWindow {
+        let window = KeyWindow(contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.contentView = NSHostingView(rootView: view)
+        return window
+    }
+
+    private func focusedField(_ window: NSWindow) -> String? {
+        ((window.firstResponder as? NSTextView)?.delegate as? NSTextField).map { $0.placeholderString ?? $0.placeholderAttributedString?.string ?? "?" }
+    }
+
+    private func find(_ prompt: String, in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, (field.placeholderAttributedString?.string ?? field.placeholderString) == prompt { return field }
+        return view.subviews.lazy.compactMap { find(prompt, in: $0) }.first
+    }
+
+    /// F открывает «Имя папки» с курсором внутри, даже если в этот момент курсор забрала заметка.
+    @Test(arguments: [(320, 180), (180, 320)])
+    func folderFieldTakesFocus(_ size: (Int, Int)) async throws {
+        let t = try TempArchive([:])
+        try await TestMovie.write(to: t.archive.url("1.mov"), seconds: 1, fps: 25, width: size.0, height: size.1)
+        let defaults = MemoryDefaults()
+        let library = Library(defaults: defaults), player = PlayerModel()
+        player.player.isMuted = true
+        let window = window(ContentView(library: library, player: player, claude: ClaudeSession(), showClaude: .constant(false), searching: .constant(false)).defaultAppStorage(defaults))
+        library.open(t.archive.root)
+        library.start()
+        let note = "Что в кадре, для чего подойдёт"
+        func field(_ prompt: String) -> NSTextField? { find(prompt, in: window.contentView!) }
+        for _ in 0..<300 where library.selected?.playable != true || field(note) == nil { try await Task.sleep(for: .milliseconds(20)) }
+
+        for isStolen in [false, true] {
+            _ = KeyRouter.perform(3, [], library, player)
+            for _ in 0..<100 where focusedField(window) != "Имя папки" { try await Task.sleep(for: .milliseconds(5)) }
+            if isStolen { window.makeFirstResponder(field(note)) }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(focusedField(window) == "Имя папки" && library.folderFieldActive)
+            library.folderQuery = nil
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(focusedField(window) == nil && !library.folderFieldActive)
+        }
+
+        // Набранное попадает в имя папки, Enter кладёт клип, заметка остаётся пустой.
+        _ = KeyRouter.perform(3, [], library, player)
+        try await Task.sleep(for: .milliseconds(300))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("Закат", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(library.folderQuery == "Закат")
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(t.exists("Одобрено/Закат/1.mov") && library.clips.allSatisfy { $0.note.isEmpty })
+    }
+
+    @Test func searchTakesFocus() async throws {
+        let t = try TempArchive(["1.mov": "1"])
+        let defaults = MemoryDefaults()
+        let library = Library(defaults: defaults)
+        let window = window(ContentView(library: library, player: PlayerModel(), claude: ClaudeSession(), showClaude: .constant(false), searching: .constant(true)).defaultAppStorage(defaults))
+        library.open(t.archive.root)
+        library.start()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(focusedField(window) == "Имя, папка или заметка")
+    }
+
+    /// Новый заголовок окна возвращал кнопки в угол, пока окно не становилось активным.
+    @Test func windowButtonsStayInPanel() async throws {
+        let window = window(Color.black.background(WindowChrome()))
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        let kinds = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+        func places() -> [CGRect] { kinds.compactMap { window.standardWindowButton($0) }.map { $0.convert($0.bounds, to: nil) } }
+        let wanted = places()
+        #expect(wanted.map(\.minX) == [30, 52, 74])
+        for title in ["Тест Good Take", "Архив"] {
+            window.title = title
+            window.layoutIfNeeded()
+            // Правка не должна вызывать новую расстановку по кругу.
+            for _ in 0..<5 {
+                try await Task.sleep(for: .milliseconds(30))
+                #expect(places() == wanted)
+                window.layoutIfNeeded()
+            }
+        }
+        window.setContentSize(CGSize(width: 1300, height: 800))
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(places().map(\.minX) == [30, 52, 74] && places()[0].midY == 800 - 28 - 7)
+    }
+}

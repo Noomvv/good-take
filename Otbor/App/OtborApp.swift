@@ -108,25 +108,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct WindowChrome: NSViewRepresentable {
     final class Probe: NSView {
         private var tokens: [NSObjectProtocol] = []
+        private var isPlacing = false
+        private var isScheduled = false
+        private var isChangingScreen = false
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             tokens.forEach(NotificationCenter.default.removeObserver)
             tokens = []
             guard let window else { return }
             window.backgroundColor = .black
-            for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification, NSWindow.didBecomeKeyNotification,
-                         NSWindow.didResignKeyNotification, NSWindow.didExitFullScreenNotification] {
-                tokens.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.placeButtons() }
+            func on(_ name: Notification.Name, _ object: Any, _ action: @escaping @MainActor (Probe) -> Void) {
+                tokens.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { if let self { action(self) } }
                 })
+            }
+            for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                on(name, window) { $0.placeButtons() }
+            }
+            for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] { on(name, window) { $0.isChangingScreen = true } }
+            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] { on(name, window) { $0.isChangingScreen = false; $0.placeButtons() } }
+            // Система возвращает кнопки в угол и сама, например когда меняется заголовок окна.
+            let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0) }
+            if let bar = buttons.first?.superview, let container = bar.superview {
+                for view in buttons + [bar, container] {
+                    view.postsFrameChangedNotifications = true
+                    on(NSView.frameDidChangeNotification, view) { $0.placeButtonsLater() }
+                }
             }
             placeButtons()
             DispatchQueue.main.async { [weak self] in self?.placeButtons() }
         }
 
+        /// Система двигает кнопки по одной, поэтому ждём, пока она закончит.
+        private func placeButtonsLater() {
+            guard !isPlacing, !isScheduled, !isChangingScreen else { return }
+            isScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                isScheduled = false
+                if !isChangingScreen { placeButtons() }
+            }
+        }
+
         private func placeButtons() {
-            guard let window, !window.styleMask.contains(.fullScreen),
+            guard !isPlacing, let window, !window.styleMask.contains(.fullScreen),
                   let close = window.standardWindowButton(.closeButton), let bar = close.superview, let container = bar.superview else { return }
+            isPlacing = true
+            defer { isPlacing = false }
             let height = close.frame.height + 2 * 28
             container.frame = CGRect(x: container.frame.minX, y: window.frame.height - height, width: container.frame.width, height: height)
             for (i, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {

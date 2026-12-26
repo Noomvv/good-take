@@ -198,7 +198,7 @@ private struct FolderSearch: View {
     @Bindable var library: Library
     var clip: Clip
     var vertical: Bool
-    @FocusState private var focused: Bool
+    @State private var focused = false
 
     var body: some View {
         Group {
@@ -219,18 +219,14 @@ private struct FolderSearch: View {
             }
         }
         .padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 14)
-        .onAppear { focused = true }
-        .onChange(of: focused) { _, on in library.folderFieldActive = on }
         .onDisappear { library.folderFieldActive = false; releaseFocus() }
     }
 
     private var field: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("В какую папку").font(.system(size: 15, weight: .bold))
-            TextField("Имя папки", text: Binding(get: { library.folderQuery ?? "" }, set: { if library.folderQuery != nil { library.folderQuery = $0 } }))
-                .textFieldStyle(.plain).font(.system(size: 15)).focused($focused)
-                .onSubmit { library.choose() }
-                .onExitCommand { library.folderQuery = nil }
+            InputField(prompt: "Имя папки", text: Binding(get: { library.folderQuery ?? "" }, set: { if library.folderQuery != nil { library.folderQuery = $0 } }), size: 15,
+                       onFocus: { focused = $0; library.folderFieldActive = $0 }, onSubmit: { library.choose() }, onExit: { library.folderQuery = nil })
                 .padding(.horizontal, 13).frame(height: 42)
                 .modifier(FieldBackground(focused: focused))
         }

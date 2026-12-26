@@ -5,7 +5,7 @@ struct Sidebar: View {
     @Binding var searching: Bool
     /// Что человек раскрыл или свернул сам. Остальное следует за выбранным клипом.
     @State private var manual: [String: Bool] = [:]
-    @FocusState private var searchFocused: Bool
+    @State private var searchFocused = false
 
     var body: some View {
         let nodes = library.tree
@@ -36,17 +36,14 @@ struct Sidebar: View {
 
             if searching {
                 HStack(spacing: 6) {
-                    TextField("Имя, папка или заметка", text: $library.search)
-                        .textFieldStyle(.plain).font(.system(size: 14)).focused($searchFocused)
-                        .onSubmit { releaseFocus() }
-                        .onExitCommand { searching = false }
+                    InputField(prompt: "Имя, папка или заметка", text: $library.search, size: 14,
+                               onFocus: { searchFocused = $0 }, onSubmit: { releaseFocus() }, onExit: { searching = false })
                     Button { searching = false } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }
                         .buttonStyle(.plain).foregroundStyle(Theme.secondary).accessibilityLabel("Закрыть поиск")
                 }
                 .padding(.horizontal, 12).frame(height: 36)
                 .modifier(FieldBackground(focused: searchFocused))
                 .padding(.horizontal, 12).padding(.top, 10)
-                .onAppear { searchFocused = true }
             }
 
             if nodes.isEmpty {
