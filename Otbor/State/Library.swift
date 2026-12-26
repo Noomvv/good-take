@@ -106,6 +106,8 @@ final class Library {
     @ObservationIgnored private var isRestoring = false
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var probeTask: Task<Void, Never>?
+    /// Раньше читались, а сейчас не вышло: прежние данные остаются, ещё одна попытка при следующем открытии.
+    @ObservationIgnored private var unread: Set<Clip.ID> = []
     @ObservationIgnored private var frameTask: Task<Void, Never>?
     @ObservationIgnored private var frameQueue: [Clip.ID] = []
 
@@ -169,6 +171,7 @@ final class Library {
         probeTask?.cancel()
         session = UUID()
         frameQueue = []
+        unread = []
         undoStack = []
         redoStack = []
         clips = []
@@ -671,9 +674,9 @@ final class Library {
         probeTask = Task {
             // Выбранный клип важнее остальных, его показывают прямо сейчас.
             while !Task.isCancelled {
-                let pending = clips.filter(\.needsProbe)
+                let pending = clips.filter(shouldProbe)
                 guard !pending.isEmpty else { return }
-                let batch = ([selected].compactMap { $0 }.filter(\.needsProbe)
+                let batch = ([selected].compactMap { $0 }.filter(shouldProbe)
                     + pending.filter { $0.id != selectedID }).prefix(4)
                 await withTaskGroup(of: (Clip.ID, String, MediaInfo).self) { group in
                     for clip in batch {
@@ -682,6 +685,7 @@ final class Library {
                     for await (id, path, info) in group {
                         // Если файл успели перенести, результат мог быть ложным: прочитаем ещё раз.
                         guard session == self.session, let i = clips.firstIndex(where: { $0.id == id }), clips[i].path == path else { continue }
+                        if clips[i].playable == true, !info.playable { unread.insert(id); continue }
                         clips[i].duration = info.duration
                         clips[i].width = info.width
                         clips[i].height = info.height
@@ -698,6 +702,8 @@ final class Library {
             }
         }
     }
+
+    private func shouldProbe(_ clip: Clip) -> Bool { clip.needsProbe && !unread.contains(clip.id) }
 
     private func needsFrames(_ clip: Clip) -> Bool {
         guard clip.status == .approved, clip.playable == true, clip.kind != .audio, !clip.isMissing else { return false }

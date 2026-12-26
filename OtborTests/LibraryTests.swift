@@ -597,4 +597,33 @@ struct LibraryTests {
         try await wait { (try? t.archive.load().clips.first?.pictureLength) == true }
         #expect(abs((try t.archive.load().clips[0].duration ?? 0) - 2) < 0.001)
     }
+
+    /// Диск на миг не отдал файл: клип из старой разметки остаётся годным и дочитывается при следующем открытии.
+    @Test func failedReadKeepsOldData() async throws {
+        let t = try TempArchive([:])
+        for name in ["a.mov", "b.mov"] { try await TestMovie.write(to: t.archive.url(name), seconds: 2, fps: 25, sound: 2.12) }
+        let library = try await open(t)
+        library.approve()
+        library.approve()
+        try await wait { library.clips.allSatisfy { !$0.frames.isEmpty } }
+        library.close()
+
+        var old = try t.archive.load().clips
+        for i in old.indices { old[i].duration = 2.12; old[i].pictureLength = nil }
+        try t.archive.save(old)
+        let file = t.archive.url(old[0].path).path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file)
+
+        let broken = try await open(t)
+        try await wait { broken.clips.last?.needsProbe == false }
+        try await Task.sleep(for: .milliseconds(300))
+        broken.close()
+        #expect(broken.clips[0].playable == true && broken.clips[0].duration == 2.12 && broken.clips[0].needsProbe)
+        #expect(broken.timelineClips(.all).count == 2 && old[0].frames.allSatisfy { t.exists($0) })
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file)
+        let again = try await open(t)
+        try await wait { again.clips.allSatisfy { !$0.needsProbe } }
+        #expect(again.clips.allSatisfy { $0.playable == true && abs(($0.duration ?? 0) - 2) < 0.001 })
+    }
 }
