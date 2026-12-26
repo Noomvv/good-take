@@ -31,6 +31,7 @@ struct ContentView: View {
         .alert("Не получилось", isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
             Button("Понятно") {}
         } message: { Text(library.errorMessage ?? "") }
+        .onChange(of: library.selected?.duration, initial: true) { _, end in player.end = end }
         .onChange(of: current, initial: true) { _, url in player.load(url, autoplay: autoplay) }
         .onChange(of: library.archive?.root) { searching = false; DispatchQueue.main.async { releaseFocus() } }
         .preferredColorScheme(.dark)

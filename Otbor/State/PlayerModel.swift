@@ -8,6 +8,9 @@ final class PlayerModel {
     private(set) var rate: Float = 0
     private(set) var url: URL?
 
+    /// Где кончается картинка. Звук бывает длиннее, но дальше смотреть и отмечать нечего, поэтому клип останавливается здесь.
+    @ObservationIgnored var end: Double? { didSet { if end != oldValue { limit() } } }
+
     @ObservationIgnored private var observer: Any?
     @ObservationIgnored private var rateObservation: NSKeyValueObservation?
     @ObservationIgnored private var seekTarget: Double?
@@ -18,7 +21,7 @@ final class PlayerModel {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self, !self.isSeeking, t.isNumeric else { return }
-                self.time = t.seconds
+                self.time = min(t.seconds, self.end ?? .infinity)
             }
         }
         rateObservation = player.observe(\.rate) { [weak self] player, _ in
@@ -42,7 +45,16 @@ final class PlayerModel {
         time = 0
         guard let url else { player.replaceCurrentItem(with: nil); return }
         player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        limit()
         if autoplay { player.play() }
+    }
+
+    private func limit() {
+        guard let item = player.currentItem else { return }
+        guard let end, end > 0 else { item.forwardPlaybackEndTime = .invalid; return }
+        item.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 240_000)
+        // Длину узнали, когда звук уже ушёл дальше картинки.
+        if player.currentTime().seconds > end { player.pause(); seek(end) }
     }
 
     func toggle(duration: Double) {

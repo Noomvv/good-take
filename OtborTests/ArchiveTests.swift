@@ -169,7 +169,7 @@ struct TimeTests {
         #expect(at(1, "start") == "3605s" && at(1, "offset") == "2s")
         #expect(at(2, "offset") == "3s")
         // Длительность клипа 29.97 приведена к сетке таймлайна 25 к/с.
-        #expect(at(2, "duration") == "249/25s")
+        #expect(at(2, "duration") == "248/25s")
         let src = try doc.nodes(forXPath: "//media-rep/@src").first?.stringValue
         #expect(URL(string: src ?? "")?.path == "/Volumes/Мой диск/Одобрено/R&D \"1\".mov")
     }
@@ -233,10 +233,10 @@ struct TimelineTests {
                 var position = 0.0
                 for (piece, mark) in zip(pieces, marks) {
                     let start = seconds(piece.attribute(forName: "start")?.stringValue), length = seconds(piece.attribute(forName: "duration")?.stringValue)
-                    // У конца файла может не войти часть последнего кадра, а начало уйти раньше на кадр таймлайна, округлённый до кадров клипа.
-                    let lost = mark.1 > last - 1e-6 ? source.seconds : 0
-                    #expect(start > mark.0 - frame.seconds - source.seconds - 1e-6 && start <= mark.0 + 1e-6 && start + length >= mark.1 - lost - 1e-6, "\(source) \(frame) \(mark)")
-                    #expect(length < mark.1 - mark.0 + frame.seconds + (mark.1 > last - 2 * frame.seconds ? source.seconds : 0) + 1e-6 && start >= 0 && start + length <= last + 1e-6, "\(source) \(frame) \(mark)")
+                    // У самого конца файла Resolve режет куски, поэтому там начало может уйти чуть раньше, а конец не дойти до края.
+                    let lost = mark.1 > last - 2 * frame.seconds ? frame.seconds + source.seconds : 0
+                    #expect(start > mark.0 - 2 * frame.seconds - 3 * source.seconds - 1e-6 && start <= mark.0 + 1e-6 && start + length >= mark.1 - lost - 1e-6, "\(source) \(frame) \(mark)")
+                    #expect(length < mark.1 - mark.0 + frame.seconds + lost + 1e-6 && start >= 0 && start + length <= last + 1e-6, "\(source) \(frame) \(mark)")
                     #expect(abs(start / source.seconds - (start / source.seconds).rounded()) < 1e-6, "\(source) \(frame) \(mark)")
                     #expect(abs(length / frame.seconds - (length / frame.seconds).rounded()) < 1e-6)
                     #expect(abs(seconds(piece.attribute(forName: "offset")?.stringValue) - position) < 1e-6)
@@ -246,25 +246,57 @@ struct TimelineTests {
         }
         // Последний кадр клипа 25 к/с на таймлайне 60: он сам, без предыдущего.
         let tail = FCPXML.make([video(f25, [(599 * 0.04, 24)])], root: URL(filePath: "/a"), name: "T", frame: Rational(1, 60)).xml
-        #expect(tail.contains("start=\"599/25s\" duration=\"1/30s\""))
-        // Это проверено в Resolve: 29,97 до конца файла и один последний кадр на таймлайне 25. С долями кадра или за концом файла там чёрный кадр.
+        #expect(tail.contains("start=\"599/25s\" duration=\"1/60s\""))
+        // 29,97 до конца файла и один последний кадр на таймлайне 25: оба кончаются на предпоследнем кадре, последний Resolve не покажет.
         let ends = FCPXML.make([video(f29, [(569 * f29.seconds, 600 * f29.seconds), (599 * f29.seconds, 600 * f29.seconds)])], root: URL(filePath: "/a"), name: "T", frame: f25).xml
-        #expect(ends.contains("start=\"71071/3750s\" duration=\"26/25s\"") && ends.contains("start=\"299299/15000s\" duration=\"1/25s\""))
-        // Кадры 590–600 клипа 25 к/с на таймлайне 29,97: последний кадр таймлайна показывает кадр 599.
-        let whole = FCPXML.make([video(f25, [(590 * 0.04, 24)])], root: URL(filePath: "/a"), name: "T", frame: f29).xml
-        let piece = try #require(try XMLDocument(xmlString: whole).nodes(forXPath: "//spine/asset-clip").first as? XMLElement)
-        let begin = seconds(piece.attribute(forName: "start")?.stringValue), length = seconds(piece.attribute(forName: "duration")?.stringValue)
-        #expect(abs(begin - 589 * 0.04) < 1e-6 && begin + length - f29.seconds >= 599 * 0.04 && begin + length <= 24 + 1e-6)
+        #expect(ends.contains("start=\"189189/10000s\" duration=\"27/25s\"") && ends.contains("start=\"299299/15000s\" duration=\"1/25s\""))
         // Клип целиком остаётся в пределах файла.
         for frame in FrameRates.timeline {
             let xml = FCPXML.make([video(f29)], root: URL(filePath: "/a"), name: "T", frame: frame).xml
             let piece = try #require(try XMLDocument(xmlString: xml).nodes(forXPath: "//spine/asset-clip").first as? XMLElement)
             let length = seconds(piece.attribute(forName: "duration")?.stringValue)
-            #expect(seconds(piece.attribute(forName: "start")?.stringValue) == 0 && length <= 20.02 + 1e-6 && length > 20.02 - frame.seconds)
+            #expect(seconds(piece.attribute(forName: "start")?.stringValue) == 0 && length <= 20.02 + 1e-6 && length > 20.02 - frame.seconds - f29.seconds)
         }
         // Тот самый кусок с проверки в Resolve: 182 кадра 29,97 на таймлайне 25.
         let xml = FCPXML.make([video(f29, [(89 * f29.seconds, 271 * f29.seconds)])], root: URL(filePath: "/a"), name: "T", frame: f25).xml
         #expect(xml.contains("duration=\"152/25s\" tcFormat"))
+    }
+
+    /// Измерено в Resolve 21 на клипах из 120 кадров: обрезанный кусок оставляет чёрный кадр.
+    @Test func resolveKeepsPieceWhole() {
+        let up = 25 * 1001 / 30000.0, down = 30000 / 1001.0 / 25
+        for (first, length, whole) in [(109, 13, false), (109, 12, true), (108, 14, false), (108, 13, true), (107, 15, false), (100, 23, true), (100, 22, true), (0, 143, true)] as [(Int64, Int64, Bool)] {
+            #expect(FCPXML.fits(first, length, of: 120, ratio: up) == whole, "25 на 29,97: \(first), \(length)")
+        }
+        for (first, length, whole) in [(89, 26, false), (89, 25, true), (88, 26, true), (119, 1, false), (118, 1, true), (118, 2, false)] as [(Int64, Int64, Bool)] {
+            #expect(FCPXML.fits(first, length, of: 120, ratio: down) == whole, "29,97 на 25: \(first), \(length)")
+        }
+        // Ровно до конца: та же частота и вдвое большая.
+        #expect(FCPXML.fits(119, 1, of: 120, ratio: 1) && FCPXML.fits(0, 60, of: 120, ratio: 2) && !FCPXML.fits(119, 2, of: 120, ratio: 1))
+    }
+
+    /// Любой отрезок у конца клипа на любом таймлайне: Resolve его не обрежет, а последний видимый кадр рядом с концом.
+    @Test func pieceAtTheEndIsNeverCut() throws {
+        for source in [f23, f25, f29, f59, Rational(1, 60), Rational(1, 240)] {
+            for frames in [119, 120, 121, 600] as [Int64] {
+                for frame in FrameRates.timeline {
+                    let ratio = frame.seconds / source.seconds
+                    let marks = (1...40).map { (Double(frames - $0) * source.seconds, Double(frames) * source.seconds) }
+                    let xml = FCPXML.make([video(source, marks, frames: frames)], root: URL(filePath: "/a"), name: "T", frame: frame).xml
+                    for (i, piece) in try XMLDocument(xmlString: xml).nodes(forXPath: "//spine/asset-clip").compactMap({ $0 as? XMLElement }).enumerated() {
+                        let first = Int64((seconds(piece.attribute(forName: "start")?.stringValue) / source.seconds).rounded())
+                        let length = Int64((seconds(piece.attribute(forName: "duration")?.stringValue) / frame.seconds).rounded())
+                        #expect(FCPXML.fits(first, length, of: frames, ratio: ratio), "\(source) \(frame) \(frames) \(i + 1)")
+                        #expect(Double(first) > Double(frames) - Double(i + 1) - 2 * ratio - 3, "\(source) \(frame) \(frames) \(i + 1)")
+                        let seen = Double(first) + Double(length - 1) * ratio
+                        #expect(seen + 0.001 >= Double(frames - 1) - 2 * max(1, ratio) - 1, "\(source) \(frame) \(frames) \(i + 1): \(seen)")
+                    }
+                }
+            }
+        }
+        // Последние 10 кадров клипа 25 к/с на 29,97: в Resolve здесь был чёрный кадр.
+        let xml = FCPXML.make([video(f25, [(110 * 0.04, 120 * 0.04)], frames: 120)], root: URL(filePath: "/a"), name: "T", frame: f29).xml
+        #expect(xml.contains("start=\"22/5s\" duration=\"11011/30000s\""))
     }
 }
 

@@ -61,6 +61,38 @@ enum FCPXML {
         return (items, skipped)
     }
 
+    /// Поместится ли кусок в файл по меркам Resolve. ratio: сколько кадров клипа в кадре таймлайна.
+    /// Иначе Resolve обрежет кусок на кадр и оставит чёрный. Проверено в Resolve 21: при разных частотах мешает и конец
+    /// ближе полукадра до конца файла, и конец за последним целым кадром таймлайна внутри файла.
+    static func fits(_ first: Int64, _ length: Int64, of frames: Int64, ratio: Double) -> Bool {
+        let end = Double(first) + Double(length) * ratio, whole = (Double(frames) / ratio + 1e-6).rounded(.down)
+        return Double(first) / ratio + Double(length) <= whole + 1e-6
+            && (end <= Double(frames) - 0.5 || abs(end - Double(frames)) < 1e-6)
+    }
+
+    /// Начало в кадрах клипа и длина в кадрах таймлайна для отмеченных кадров first..<last.
+    /// Начало всегда на целом кадре клипа: доли кадра Resolve округляет по-своему.
+    private static func place(_ first: Int64, _ last: Int64, of frames: Int64, ratio: Double) -> (first: Int64, length: Int64) {
+        // Длину округляем вверх, чтобы отмеченное вошло целиком.
+        func needed(_ start: Int64) -> Int64 { max(1, Int64((Double(last - start) / ratio - 0.001).rounded(.up))) }
+        if fits(first, needed(first), of: frames, ratio: ratio) { return (first, needed(first)) }
+
+        // У конца файла места не хватает: берём короче или начинаем чуть раньше, смотря где виден более поздний кадр.
+        var best: (first: Int64, length: Int64, seen: Int64)?
+        let step = Int64(ratio.rounded(.up))
+        for start in stride(from: first, through: max(0, first - 2 * step - 1), by: -1) {
+            // Лишнего спереди не больше кадра таймлайна, дальше ищем, только если иначе кусок не помещается совсем.
+            if best != nil, first - start > step { break }
+            var length = needed(start)
+            while length > 0, !fits(start, length, of: frames, ratio: ratio) { length -= 1 }
+            guard length > 0 else { continue }
+            let seen = min(last - 1, start + Int64((Double(length - 1) * ratio + 0.001).rounded(.down)))
+            if seen > best?.seen ?? -1 { best = (start, length, seen) }
+            if seen == last - 1 { break }
+        }
+        return best.map { ($0.first, $0.length) } ?? (0, 1)
+    }
+
     /// frame: частота таймлайна, nil: взять у клипов.
     static func make(_ clips: [Clip], root: URL, name: String, frame: Rational? = nil) -> Result {
         let (usable, skipped) = usable(clips)
@@ -97,26 +129,9 @@ enum FCPXML {
                 ? [(0, Double(item.frames) * frame.seconds, clip.note)]
                 : clip.segments.map { ($0.start, $0.end, $0.note.isEmpty ? clip.note : $0.note) }
             for (start, end, note) in ranges {
-                var first = min(max(0, Int64((start / frame.seconds).rounded())), item.frames - 1)
-                let last = min(max(first + 1, Int64((end / frame.seconds).rounded())), item.frames)
-                // Длительность на таймлайне должна попадать в его сетку кадров, а не в сетку клипа.
-                // Округляем вверх, чтобы отмеченное вошло целиком.
-                let ratio = main.frame.seconds / frame.seconds
-                var length = max(1, Int64((Double(last - first) / ratio - 0.001).rounded(.up)))
-                let room = Double(item.frames - first)
-                if Double(length) * ratio > room + 1e-6 {
-                    // Файл кончается раньше. Кусок, который хоть немного выходит за конец, Resolve обрезает на кадр и оставляет на его месте чёрный.
-                    let fitting = Int64((room / ratio + 1e-6).rounded(.down))
-                    if Double(fitting - 1) * ratio >= Double(last - first - 1) - 0.001 {
-                        // И без последнего кадра таймлайна виден каждый отмеченный кадр.
-                        length = fitting
-                    } else {
-                        // Начинаем раньше, но с целого кадра клипа: доли кадра Resolve округляет по-своему, и конец снова не помещается.
-                        first = max(0, item.frames - Int64((Double(length) * ratio - 1e-6).rounded(.up)))
-                        // И занимаем всё место до конца файла: иначе последний отмеченный кадр может не попасть на таймлайн.
-                        length = max(1, Int64((Double(item.frames - first) / ratio + 1e-6).rounded(.down)))
-                    }
-                }
+                let begin = min(max(0, Int64((start / frame.seconds).rounded())), item.frames - 1)
+                let last = min(max(begin + 1, Int64((end / frame.seconds).rounded())), item.frames)
+                let (first, length) = place(begin, last, of: item.frames, ratio: main.frame.seconds / frame.seconds)
                 let attributes = "ref=\"\(assetID)\" name=\"\(title)\" offset=\"\(time(main.frame * position))\" start=\"\(time(origin + frame * first))\" duration=\"\(time(main.frame * length))\" tcFormat=\"NDF\""
                 spine += note.isEmpty
                     ? "                        <asset-clip \(attributes)/>\n"
