@@ -42,6 +42,28 @@ enum FrameRates {
         Rational(1, 100), Rational(1001, 120000), Rational(1, 120), Rational(1, 200), Rational(1001, 240000), Rational(1, 240),
     ]
 
+    /// Из чего выбирают частоту таймлайна.
+    static let timeline: [Rational] = [
+        Rational(1001, 24000), Rational(1, 24), Rational(1, 25), Rational(1001, 30000), Rational(1, 30), Rational(1, 50), Rational(1, 60),
+    ]
+    /// Эти частоты Resolve тоже понимает. Предлагаем их, только если так снят сам клип.
+    private static let rare: Set<Rational> = [
+        Rational(1001, 48000), Rational(1, 48), Rational(1001, 60000), Rational(1, 100), Rational(1001, 120000), Rational(1, 120),
+    ]
+
+    /// Частота таймлайна для клипа. Замедленную съёмку вроде 240 к/с Resolve таймлайном не откроет, для неё берём кратную из списка.
+    static func timelineFrame(for frame: Rational) -> Rational {
+        if timeline.contains(frame) || rare.contains(frame) { return frame }
+        func ratio(_ other: Rational) -> Double { max(other.seconds / frame.seconds, frame.seconds / other.seconds) }
+        let multiples = timeline.filter { abs(ratio($0) - ratio($0).rounded()) < 1e-6 }
+        return (multiples.isEmpty ? timeline : multiples).min { ratio($0) < ratio($1) }!
+    }
+
+    /// 23,976 или 25.
+    static func title(_ frame: Rational) -> String {
+        (1 / frame.seconds).formatted(.number.precision(.fractionLength(0...3)).grouping(.never).locale(Locale(identifier: "ru_RU")))
+    }
+
     /// Телефоны пишут с плавающей частотой (29.98, 59.96), монтажке нужна стандартная.
     static func frameDuration(fps: Double) -> Rational? {
         guard fps.isFinite, fps > 0.5 else { return nil }

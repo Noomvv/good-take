@@ -45,7 +45,7 @@ struct OtborApp: App {
                 Button("Показать в Finder") { library.revealSelected() }
                     .keyboardShortcut("r").disabled(library.archive == nil)
                 Divider()
-                Button("Сохранить таймлайн для Resolve") { library.exportTimeline() }
+                Button("Таймлайн для Resolve…") { library.exportTimeline() }
                     .keyboardShortcut("e").disabled(library.archive == nil)
             }
             CommandGroup(replacing: .undoRedo) {

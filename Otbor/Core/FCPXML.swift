@@ -9,36 +9,73 @@ enum FCPXML {
         var skipped: [String]
     }
 
-    private struct Format: Hashable {
-        var width: Int, height: Int
-        var frame: Rational
+    /// Какие частоты у видео, которые войдут в таймлайн.
+    struct Rates: Equatable {
+        /// Частота таймлайна, если её не выбирали: та, что встречается чаще.
+        var usual: Rational
+        /// Самая частая частота самих клипов. От `usual` отличается у замедленной съёмки.
+        var source: Rational
+        var isMixed: Bool
+        var pieces: Int
     }
 
-    static func make(_ clips: [Clip], root: URL, name: String) -> Result {
+    private struct Size: Hashable { var width: Int, height: Int }
+    private struct Format: Hashable {
+        var size: Size
+        var frame: Rational
+    }
+    private typealias Item = (clip: Clip, format: Format, frames: Int64)
+
+    /// nil: в таймлайн нечего положить.
+    static func rates(_ clips: [Clip]) -> Rates? {
+        let items = usable(clips).items
+        guard let source = common(items, \.format.frame) else { return nil }
+        return Rates(usual: FrameRates.timelineFrame(for: source), source: source, isMixed: Set(items.map(\.format.frame)).count > 1,
+                     pieces: items.reduce(0) { $0 + pieces($1) })
+    }
+
+    /// Сколько кусков клип займёт на таймлайне.
+    private static func pieces(_ item: Item) -> Int { max(1, item.clip.segments.count) }
+
+    /// Что чаще встречается на таймлайне. При равенстве то, что идёт раньше.
+    private static func common<T: Hashable>(_ items: [Item], _ value: (Item) -> T) -> T? {
+        var order: [T] = [], votes: [T: Int] = [:]
+        for item in items {
+            let key = value(item)
+            if votes[key] == nil { order.append(key) }
+            votes[key, default: 0] += pieces(item)
+        }
+        return order.max { votes[$0]! < votes[$1]! }
+    }
+
+    private static func usable(_ clips: [Clip]) -> (items: [Item], skipped: [String]) {
         let approved = clips.filter { $0.status == .approved && !$0.isMissing }
         var skipped: [String] = []
-        var usable: [(clip: Clip, format: Format, frames: Int64)] = []
+        var items: [Item] = []
         for clip in approved {
             guard clip.kind == .video, let w = clip.width, let h = clip.height, let frame = clip.frameDuration, let d = clip.duration,
                   case let frames = Int64((d / frame.seconds + 0.01).rounded(.down)), frames > 0
             else { skipped.append(clip.path); continue }
-            usable.append((clip, Format(width: w, height: h, frame: frame), frames))
+            items.append((clip, Format(size: Size(width: w, height: h), frame: frame), frames))
         }
-        guard !usable.isEmpty else { return Result(xml: "", segmentCount: 0, skipped: skipped) }
+        return (items, skipped)
+    }
 
-        // Настройки таймлайна берём у большинства клипов.
-        var order: [Format] = []
-        var votes: [Format: Int] = [:]
-        for item in usable {
-            if votes[item.format] == nil { order.append(item.format) }
-            votes[item.format, default: 0] += max(1, item.clip.segments.count)
+    /// frame: частота таймлайна, nil: взять у клипов.
+    static func make(_ clips: [Clip], root: URL, name: String, frame: Rational? = nil) -> Result {
+        let (usable, skipped) = usable(clips)
+        guard let size = common(usable, \.format.size), let usual = common(usable, \.format.frame) else {
+            return Result(xml: "", segmentCount: 0, skipped: skipped)
         }
-        let main = order.max { votes[$0]! < votes[$1]! }!
+
+        let main = Format(size: size, frame: frame ?? FrameRates.timelineFrame(for: usual))
+        var order: [Format] = []
+        for format in usable.map(\.format) + [main] where !order.contains(format) { order.append(format) }
         let formatID = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, "r\($0 + 1)") })
 
         var resources = "", spine = ""
         for format in order {
-            resources += "        <format id=\"\(formatID[format]!)\" frameDuration=\"\(time(format.frame))\" width=\"\(format.width)\" height=\"\(format.height)\"/>\n"
+            resources += "        <format id=\"\(formatID[format]!)\" frameDuration=\"\(time(format.frame))\" width=\"\(format.size.width)\" height=\"\(format.size.height)\"/>\n"
         }
 
         var position: Int64 = 0
@@ -60,10 +97,16 @@ enum FCPXML {
                 ? [(0, Double(item.frames) * frame.seconds, clip.note)]
                 : clip.segments.map { ($0.start, $0.end, $0.note.isEmpty ? clip.note : $0.note) }
             for (start, end, note) in ranges {
-                let first = min(max(0, Int64((start / frame.seconds).rounded())), item.frames - 1)
+                var first = min(max(0, Int64((start / frame.seconds).rounded())), item.frames - 1)
                 let last = min(max(first + 1, Int64((end / frame.seconds).rounded())), item.frames)
                 // Длительность на таймлайне должна попадать в его сетку кадров, а не в сетку клипа.
-                let length = max(1, Int64((Double(last - first) * frame.seconds / main.frame.seconds + 0.001).rounded(.down)))
+                // Округляем вверх, чтобы отмеченное вошло целиком.
+                let ratio = main.frame.seconds / frame.seconds
+                var length = max(1, Int64((Double(last - first) / ratio - 0.001).rounded(.up)))
+                // Запаса в конце файла может не быть: тогда берём его перед отрезком, а если нет и там, остаёмся в пределах файла.
+                let missing = Int64((Double(length) * ratio - Double(item.frames - first) - 0.001).rounded(.up))
+                if missing > 0 { first -= min(first, missing) }
+                length = max(1, min(length, Int64((Double(item.frames - first) / ratio + 0.001).rounded(.down))))
                 let attributes = "ref=\"\(assetID)\" name=\"\(title)\" offset=\"\(time(main.frame * position))\" start=\"\(time(origin + frame * first))\" duration=\"\(time(main.frame * length))\" tcFormat=\"NDF\""
                 spine += note.isEmpty
                     ? "                        <asset-clip \(attributes)/>\n"

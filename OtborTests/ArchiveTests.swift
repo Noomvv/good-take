@@ -175,6 +175,81 @@ struct TimeTests {
     }
 }
 
+struct TimelineTests {
+    private let f23 = Rational(1001, 24000), f25 = Rational(1, 25), f29 = Rational(1001, 30000), f59 = Rational(1001, 60000)
+
+    private func video(_ frame: Rational, _ segments: [(Double, Double)] = [], frames: Int64 = 600, size: (Int, Int) = (1920, 1080)) -> Clip {
+        var c = Clip(path: "Одобрено/\(UUID()).mov", originalPath: "a.mov", kind: .video, status: .approved)
+        c.width = size.0; c.height = size.1; c.duration = Double(frames) * frame.seconds; c.frameDuration = frame; c.playable = true
+        c.segments = segments.map { Segment(start: $0.0, end: $0.1) }
+        return c
+    }
+
+    private func seconds(_ text: String?) -> Double {
+        let parts = (text ?? "").dropLast().split(separator: "/").compactMap { Double($0) }
+        return parts.count == 2 ? parts[0] / parts[1] : parts.first ?? -1
+    }
+
+    @Test func usualRateIsTheMostCommon() throws {
+        let rates = try #require(FCPXML.rates([video(f25, size: (3840, 2160)), video(f29), video(f29, size: (1080, 1920))]))
+        #expect(rates == FCPXML.Rates(usual: f29, source: f29, isMixed: true, pieces: 3))
+        // Считаем куски на таймлайне, а не файлы.
+        #expect(FCPXML.rates([video(f29), video(f29), video(f25, [(0, 1), (2, 3), (4, 5)])])?.usual == f25)
+        #expect(FCPXML.rates([video(f59)]) == FCPXML.Rates(usual: f59, source: f59, isMixed: false, pieces: 1))
+        #expect(FCPXML.rates([Clip(path: "Одобрено/a.wav", originalPath: "a.wav", kind: .audio, status: .approved)]) == nil)
+    }
+
+    @Test func slowMotionGetsRateResolveOpens() {
+        #expect(FrameRates.timelineFrame(for: Rational(1, 240)) == Rational(1, 60))
+        #expect(FrameRates.timelineFrame(for: Rational(1, 200)) == Rational(1, 50))
+        #expect(FrameRates.timelineFrame(for: Rational(1001, 240000)) == f29)
+        #expect(FrameRates.timelineFrame(for: Rational(1, 15)) == Rational(1, 30))
+        #expect(FrameRates.timelineFrame(for: Rational(1, 120)) == Rational(1, 120))
+        #expect(FrameRates.timeline.map(FrameRates.title) == ["23,976", "24", "25", "29,97", "30", "50", "60"])
+        #expect(FrameRates.title(f59) == "59,94")
+    }
+
+    @Test func chosenRateBecomesSequenceFormat() throws {
+        for frame in FrameRates.timeline {
+            let xml = FCPXML.make([video(f25, [(1, 3)]), video(f25)], root: URL(filePath: "/a"), name: "T", frame: frame).xml
+            let doc = try XMLDocument(xmlString: xml)
+            let id = try #require(try doc.nodes(forXPath: "//sequence/@format").first?.stringValue)
+            let format = try #require(try doc.nodes(forXPath: "//format[@id='\(id)']").first as? XMLElement)
+            #expect(abs(seconds(format.attribute(forName: "frameDuration")?.stringValue) - frame.seconds) < 1e-9)
+            #expect(format.attribute(forName: "width")?.stringValue == "1920")
+            // Клип по-прежнему описан своей частотой.
+            #expect(try doc.nodes(forXPath: "//asset").allSatisfy { ($0 as? XMLElement)?.attribute(forName: "format")?.stringValue == "r1" })
+        }
+    }
+
+    /// Отмеченное входит целиком, лишнего меньше кадра, за край файла не выходим, куски идут без дыр.
+    @Test func markedPieceFitsOnAnyTimeline() throws {
+        for source in [f23, f25, f29, f59, Rational(1, 60), Rational(1, 240)] {
+            let last = 600 * source.seconds
+            let marks = [(89.0, 270.0), (0, 1), (1, 2), (7, 311), (599, 600), (400, 600), (593, 598)].map { ($0.0 * source.seconds, $0.1 * source.seconds) }
+            for frame in FrameRates.timeline + [f59] {
+                let xml = FCPXML.make([video(source, marks)], root: URL(filePath: "/a"), name: "T", frame: frame).xml
+                let pieces = try XMLDocument(xmlString: xml).nodes(forXPath: "//spine/asset-clip").compactMap { $0 as? XMLElement }
+                #expect(pieces.count == marks.count)
+                var position = 0.0
+                for (piece, mark) in zip(pieces, marks) {
+                    let start = seconds(piece.attribute(forName: "start")?.stringValue), length = seconds(piece.attribute(forName: "duration")?.stringValue)
+                    // У самого конца файла запаса нет: там может не хватить доли кадра исходника.
+                    let lost = mark.1 > last - 1e-6 ? source.seconds : 0
+                    #expect(start <= mark.0 + 1e-6 && start + length >= mark.1 - lost - 1e-6, "\(source) \(frame) \(mark)")
+                    #expect(length < mark.1 - mark.0 + frame.seconds + 1e-6 && start >= 0 && start + length <= last + 1e-6, "\(source) \(frame) \(mark)")
+                    #expect(abs(length / frame.seconds - (length / frame.seconds).rounded()) < 1e-6)
+                    #expect(abs(seconds(piece.attribute(forName: "offset")?.stringValue) - position) < 1e-6)
+                    position += length
+                }
+            }
+        }
+        // Тот самый кусок с проверки в Resolve: 182 кадра 29,97 на таймлайне 25.
+        let xml = FCPXML.make([video(f29, [(89 * f29.seconds, 271 * f29.seconds)])], root: URL(filePath: "/a"), name: "T", frame: f25).xml
+        #expect(xml.contains("duration=\"152/25s\" tcFormat"))
+    }
+}
+
 struct FolderTests {
     @Test func destinationFolderIsNotSourceFolder() throws {
         let t = try TempArchive(["Одобрено/Закат/a.mov": "1", "Одобрено/день 1/b.mov": "22"])

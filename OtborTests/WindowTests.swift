@@ -111,6 +111,38 @@ struct WindowTests {
         #expect(t.exists("Удалить/1.mov"))
     }
 
+    /// Пока выбирают частоту таймлайна, клавиши меняют только её, а клипы остаются на месте.
+    @Test func timelinePanelTakesKeys() async throws {
+        let t = try TempArchive([:])
+        for name in ["1.mov", "2.mov"] { try await TestMovie.write(to: t.archive.url(name), seconds: 1, fps: 25) }
+        let defaults = MemoryDefaults()
+        let library = Library(defaults: defaults), player = PlayerModel()
+        player.player.isMuted = true
+        library.showInFinder = { _ in }
+        let window = window(ContentView(library: library, player: player, claude: ClaudeSession(), showClaude: .constant(false), searching: .constant(false)).defaultAppStorage(defaults))
+        library.open(t.archive.root)
+        library.start()
+        for _ in 0..<300 where library.clips.count != 2 || library.clips.contains(where: { $0.playable == nil }) { try await Task.sleep(for: .milliseconds(20)) }
+        library.approve()
+        library.exportTimeline()
+        try await Task.sleep(for: .milliseconds(300))
+        func send(_ code: UInt16, _ text: String = "") { #expect(KeyRouter.handle(key(code, text, window), in: window, library, player)) }
+        let selected = library.selectedID
+        send(7, "ч")
+        send(18, "1")
+        send(124)
+        #expect(t.exists("2.mov") && library.selectedID == selected && library.timelineDraft?.frame == Rational(1001, 30000))
+        for _ in 0..<9 { send(123) }
+        #expect(library.timelineDraft?.frame == Rational(1001, 24000))
+        send(53)
+        #expect(library.timelineDraft == nil && !t.exists("_Отбор/Одобренное.fcpxml"))
+        library.exportTimeline()
+        send(36)
+        #expect(library.timelineDraft == nil && t.exists("_Отбор/Одобренное.fcpxml") && t.exists("2.mov"))
+        send(7, "ч")
+        #expect(t.exists("Удалить/2.mov"))
+    }
+
     /// То же для поиска. После Enter клавиши снова управляют просмотром, повторный ⌘F возвращает курсор.
     @Test func typingRightAfterSearchGoesToSearch() async throws {
         let t = try TempArchive(["1.mov": "1", "2.mov": "22"])

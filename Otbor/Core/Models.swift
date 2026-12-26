@@ -95,6 +95,8 @@ struct Manifest: Codable {
     var updatedAt = Date()
     /// Папки для готового по порядку: первая выбирается клавишей 1, вторая клавишей 2.
     var folders: [String]?
+    /// Частота таймлайна, которую выбрали для этого архива: длительность одного кадра.
+    var timelineFrame: Rational?
     var clips: [Clip] = []
 
     static let aboutText = """

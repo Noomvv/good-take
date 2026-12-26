@@ -19,11 +19,24 @@ final class KeyRouter {
 
     static func handle(_ event: NSEvent, in window: NSWindow, _ library: Library, _ player: PlayerModel) -> Bool {
         guard library.archive != nil, library.errorMessage == nil else { return false }
+        if library.timelineDraft != nil { return timeline(event.keyCode, event.modifierFlags, isRepeat: event.isARepeat, library) }
         if let handled = type(event, in: window, library) { return handled }
         guard !(window.firstResponder is NSText) || chooseFolder(event, library), !(window.firstResponder is TerminalView)
         else { return false }
         if window.firstResponder is NSText { return true }
         return perform(event.keyCode, event.modifierFlags, isRepeat: event.isARepeat, library, player)
+    }
+
+    /// Пока выбирают частоту таймлайна, клавиши просмотрщика молчат. Сочетания с ⌘ и Control идут в меню.
+    static func timeline(_ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags = [], isRepeat: Bool = false, _ library: Library) -> Bool {
+        guard modifiers.isDisjoint(with: [.command, .control]) else { return false }
+        switch keyCode {
+        case 123, 124: library.timelineDraft?.move(keyCode == 124 ? 1 : -1)
+        case 36, 76: if !isRepeat { library.saveTimeline() }
+        case 53: library.timelineDraft = nil
+        default: break
+        }
+        return true
     }
 
     /// Клавиши открытого поля, в котором нет курсора. nil: такого поля нет, false: курсор поставлен, событие получит само поле.

@@ -399,12 +399,12 @@ struct Archive {
         }
     }
 
-    func save(_ clips: [Clip], folders: [String] = []) throws {
+    func save(_ clips: [Clip], folders: [String] = [], timelineFrame: Rational? = nil) throws {
         try FileManager.default.createDirectory(at: serviceURL, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(Manifest(folders: folders, clips: clips)).write(to: manifestURL, options: .atomic)
+        try encoder.encode(Manifest(folders: folders, timelineFrame: timelineFrame, clips: clips)).write(to: manifestURL, options: .atomic)
         try Data(ManifestMarkdown.render(clips, folders: folders).utf8).write(to: markdownURL, options: .atomic)
     }
 }

@@ -52,6 +52,35 @@ final class Library {
     private(set) var folderChoice = 0
     /// Курсор стоит в поле папки: стрелки выбирают вариант, а не клип.
     var folderFieldActive: Bool { folderField.isFocused }
+    /// Таймлайн, который собираются сохранить: что войдёт и с какой частотой кадров.
+    struct TimelineDraft: Equatable {
+        var scope: TimelineScope
+        var rates: FCPXML.Rates
+        var options: [Rational]
+        private(set) var frame: Rational
+        /// Частоту выбрали сами, её надо запомнить.
+        private(set) var isPicked = false
+
+        init(scope: TimelineScope, rates: FCPXML.Rates, remembered: Rational?) {
+            self.scope = scope
+            self.rates = rates
+            frame = remembered ?? rates.usual
+            options = Set(FrameRates.timeline + [rates.usual, frame]).sorted { $0.seconds > $1.seconds }
+        }
+
+        mutating func pick(_ frame: Rational) {
+            self.frame = frame
+            isPicked = true
+        }
+
+        mutating func move(_ step: Int) {
+            guard let i = options.firstIndex(of: frame), options.indices.contains(i + step) else { return }
+            pick(options[i + step])
+        }
+    }
+    var timelineDraft: TimelineDraft?
+    /// Частота, которую выбрали для этого архива в прошлый раз.
+    @ObservationIgnored private var timelineFrame: Rational?
     /// Чёрный фон вместо размытого кадра, запоминается.
     var blackBackground: Bool { didSet { defaults.set(blackBackground, forKey: "blackBackground") } }
     /// Куда только что положили клип, чтобы отметить это на карточке папки.
@@ -83,6 +112,8 @@ final class Library {
     private static let recentKey = "recentArchives"
 
     @ObservationIgnored private let defaults: UserDefaults
+    /// Тесты подменяют, чтобы не открывать Finder.
+    @ObservationIgnored var showInFinder: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -142,6 +173,8 @@ final class Library {
         redoStack = []
         clips = []
         folders = []
+        timelineDraft = nil
+        timelineFrame = nil
         lastPlaced = nil
         notice = nil
         selectedID = nil
@@ -155,6 +188,7 @@ final class Library {
             self.archive = archive
             clips = manifest.clips
             folders = manifest.folders ?? []
+            timelineFrame = manifest.timelineFrame
             isStarted = clips.contains { $0.status != .new || !$0.segments.isEmpty }
             remember()
             rescan(initial: true)
@@ -614,7 +648,7 @@ final class Library {
         saveTask = nil
         guard let archive, touched else { return }
         do {
-            try archive.save(clips, folders: folders)
+            try archive.save(clips, folders: folders, timelineFrame: timelineFrame)
             remember()
         } catch {
             errorMessage = "Разметка не сохранилась: \(error.localizedDescription)"
@@ -698,7 +732,25 @@ final class Library {
 
     // MARK: Экспорт
 
+    /// Спросить частоту кадров. Если сохранять нечего, сразу объяснить почему.
     func exportTimeline(_ scope: TimelineScope = .all) {
+        guard archive != nil else { return }
+        guard let rates = FCPXML.rates(timelineClips(scope)) else { timelineDraft = nil; writeTimeline(scope, frame: nil); return }
+        releaseFocus()
+        timelineDraft = TimelineDraft(scope: scope, rates: rates, remembered: timelineFrame)
+    }
+
+    func saveTimeline() {
+        guard let draft = timelineDraft else { return }
+        timelineDraft = nil
+        if draft.isPicked, draft.frame != timelineFrame {
+            timelineFrame = draft.frame
+            saveNow()
+        }
+        writeTimeline(draft.scope, frame: draft.frame)
+    }
+
+    private func writeTimeline(_ scope: TimelineScope, frame: Rational?) {
         guard let archive else { return }
         let group: String? = switch scope {
         case .all: nil
@@ -708,7 +760,7 @@ final class Library {
         let chosen = timelineClips(scope)
         let target = archive.timelineURL(scope)
         let name = archive.root.lastPathComponent + (group.map { ", \($0)" } ?? "")
-        let result = FCPXML.make(chosen, root: archive.root, name: name)
+        let result = FCPXML.make(chosen, root: archive.root, name: name, frame: frame)
         guard result.segmentCount > 0 else {
             errorMessage = result.skipped.isEmpty
                 ? "Здесь пока нет одобренных видео, экспортировать нечего."
@@ -718,7 +770,7 @@ final class Library {
         do {
             try FileManager.default.createDirectory(at: archive.serviceURL, withIntermediateDirectories: true)
             try Data(result.xml.utf8).write(to: target, options: .atomic)
-            NSWorkspace.shared.activateFileViewerSelecting([target])
+            showInFinder(target)
             var text = "Таймлайн готов, отрезков: \(result.segmentCount)"
             if !result.skipped.isEmpty { text += ", не вошло: \(leftOut(result.skipped))" }
             notice = Notice(text: text, tone: .approve)

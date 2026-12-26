@@ -17,6 +17,10 @@ struct ContentView: View {
                 .gesture(WindowDragGesture())
             if let archive = library.archive, library.isStarted { workspace(archive) } else { StartScreen(library: library) }
         }
+        .overlay {
+            if let draft = library.timelineDraft { TimelinePanel(library: library, draft: draft).transition(.opacity) }
+        }
+        .animation(.easeOut(duration: 0.15), value: library.timelineDraft == nil)
         .ignoresSafeArea()
         .foregroundStyle(Theme.text)
         .environment(\.blackBackground, library.blackBackground)

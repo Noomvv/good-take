@@ -468,4 +468,48 @@ struct LibraryTests {
             while library.undoTitle != nil { library.undo() }
         }
     }
+
+    /// Частоту выбирают перед сохранением, она запоминается для этого архива. Отмена и частота по умолчанию ничего не запоминают.
+    @Test func timelineRateIsRememberedPerArchive() async throws {
+        let t = try TempArchive([:]), other = try TempArchive([:])
+        for archive in [t.archive, other.archive] { try await TestMovie.write(to: archive.url("a.mov"), seconds: 2, fps: 25) }
+        let file = "_Отбор/Одобренное.fcpxml"
+        func xml() throws -> String { try String(contentsOf: t.archive.url(file), encoding: .utf8) }
+        let library = try await open(t)
+        var shown = 0
+        library.showInFinder = { _ in shown += 1 }
+
+        library.exportTimeline()
+        #expect(library.timelineDraft == nil && library.errorMessage != nil)
+        library.errorMessage = nil
+        library.approve()
+
+        library.exportTimeline()
+        #expect(library.timelineDraft?.frame == Rational(1, 25) && !t.exists(file))
+        library.saveTimeline()
+        #expect(library.timelineDraft == nil && shown == 1)
+        #expect(try xml().contains("duration=\"2s\" tcStart") && t.archive.load().timelineFrame == nil)
+
+        library.exportTimeline()
+        library.timelineDraft?.pick(Rational(1, 50))
+        library.timelineDraft = nil
+        #expect(try t.archive.load().timelineFrame == nil && shown == 1)
+
+        library.exportTimeline()
+        library.timelineDraft?.pick(Rational(1001, 30000))
+        library.saveTimeline()
+        #expect(try xml().contains("frameDuration=\"1001/30000s\"") && t.archive.load().timelineFrame == Rational(1001, 30000))
+
+        // Другой архив про этот выбор не знает, а этот помнит и после нового открытия.
+        library.open(other.archive.root)
+        try await wait { !library.isScanning && library.clips.allSatisfy { $0.playable != nil } }
+        library.start()
+        library.approve()
+        library.exportTimeline()
+        #expect(library.timelineDraft?.frame == Rational(1, 25))
+        let again = try await open(t)
+        #expect(again.timelineDraft == nil)
+        again.exportTimeline()
+        #expect(again.timelineDraft?.frame == Rational(1001, 30000) && again.timelineDraft?.rates.usual == Rational(1, 25))
+    }
 }
