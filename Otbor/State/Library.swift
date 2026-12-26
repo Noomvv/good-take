@@ -344,11 +344,11 @@ final class Library {
         return clips.filter { $0.id != clip.id && $0.originalPath != clip.originalPath && !$0.isMissing && ($0.originalPath as NSString).deletingPathExtension == stem }
     }
 
-    /// Перенос по правилам для спутников. Одобренная пара забирает общие спутники у брака.
+    /// Перенос по правилам для спутников. Пока в паре есть не брак, общие спутники остаются у него: сначала у одобренного, потом у нового.
     private func move(_ clip: Clip, to path: String, _ status: Status, in archive: Archive) throws -> Archive.Moved {
         let twins = twins(of: clip)
-        return try archive.move(clip.path, to: path, twins: twins.map(\.path),
-                                keeper: status == .rejected ? twins.first { $0.status == .approved }?.path : nil)
+        let keeper = twins.first { $0.status == .approved } ?? twins.first { $0.status == .new }
+        return try archive.move(clip.path, to: path, twins: twins.map(\.path), keeper: status == .rejected ? keeper?.path : nil)
     }
 
     /// Сам перенос, выбор не меняет.

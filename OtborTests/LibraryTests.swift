@@ -404,4 +404,68 @@ struct LibraryTests {
         #expect(t.read("Удалить/I.MOV") == "vv" && t.exists("Одобрено/I.AAE") && !t.exists("Удалить/I.AAE"))
         #expect(t.read("I.MOV") == "другой файл")
     }
+
+    @Test func sharedSidecarGoesToNewTwinWhenOtherIsRejected() async throws {
+        let t = try TempArchive(["I.HEIC": "h", "I.MOV": "vv", "I.AAE": "a", "z.mov": "zzz"])
+        let library = try await open(t)
+        for name in ["I.HEIC", "I.MOV"] { select(name, library); library.approve() }
+        select("I.MOV", library)
+        library.returnToNew()
+        #expect(t.exists("I.MOV") && t.exists("Одобрено/I.AAE"))
+        select("I.HEIC", library)
+        library.reject()
+        #expect(t.exists("Удалить/I.HEIC") && t.exists("I.AAE") && !t.exists("Удалить/I.AAE"))
+        library.undo()
+        #expect(t.exists("Одобрено/I.HEIC") && t.exists("Одобрено/I.AAE"))
+        library.redo()
+        select("I.MOV", library)
+        library.approve()
+        #expect(t.exists("Одобрено/I.MOV") && t.exists("Одобрено/I.AAE"))
+    }
+
+    /// Любая цепочка решений: общий спутник всегда рядом с хозяином и не в браке, пока есть не отбракованный.
+    /// Отмена и повтор проходят ровно через те же состояния.
+    @Test func sidecarInvariantOnRandomDecisions() async throws {
+        let owners = ["I.HEIC", "I.MOV", "I.JPG"]
+        let t = try TempArchive(["д/I.HEIC": "h", "д/I.MOV": "vv", "д/I.JPG": "jjj", "д/I.AAE": "a", "z.mov": "zzzz"])
+        let library = try await open(t)
+        library.addFolder("Закат")
+        func files() throws -> [String] {
+            try FileManager.default.subpathsOfDirectory(atPath: t.archive.root.path)
+                .filter { !$0.hasPrefix("_Отбор") && !($0 as NSString).pathExtension.isEmpty }.sorted()
+        }
+        func stem(_ path: String) -> String { (path as NSString).deletingPathExtension }
+        var seed: UInt64 = 7
+        func random(_ n: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % UInt64(n))
+        }
+        for round in 0..<12 {
+            var states = [try files()], log: [String] = []
+            for _ in 0..<50 {
+                let name = owners[random(3)], action = random(4)
+                select(name, library)
+                switch action {
+                case 0: library.approve()
+                case 1: library.place(in: "Закат")
+                case 2: library.reject()
+                default: library.returnToNew()
+                }
+                log.append("\(name):\(action)")
+                let now = try files()
+                if now != states.last { states.append(now) }
+                let clips = library.clips.filter { owners.contains($0.name) }
+                let sidecars = now.filter { $0.hasSuffix(".AAE") }
+                let place = try #require(sidecars.first)
+                let isFine = clips.count == 3 && sidecars.count == 1 && clips.contains { stem($0.path) == stem(place) }
+                    && (!place.hasPrefix("Удалить/") || clips.allSatisfy { $0.status == .rejected })
+                #expect(isFine, "\(round) \(log) \(now)")
+                if !isFine { return }
+            }
+            for state in states.dropLast().reversed() { library.undo(); #expect(try files() == state, "отмена \(round) \(log)") }
+            #expect(library.undoTitle == nil)
+            for state in states.dropFirst() { library.redo(); #expect(try files() == state, "повтор \(round) \(log)") }
+            while library.undoTitle != nil { library.undo() }
+        }
+    }
 }
