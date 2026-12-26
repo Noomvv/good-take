@@ -169,7 +169,7 @@ struct TimeTests {
         #expect(at(1, "start") == "3605s" && at(1, "offset") == "2s")
         #expect(at(2, "offset") == "3s")
         // Длительность клипа 29.97 приведена к сетке таймлайна 25 к/с.
-        #expect(at(2, "duration") == "248/25s")
+        #expect(at(2, "duration") == "249/25s")
         let src = try doc.nodes(forXPath: "//media-rep/@src").first?.stringValue
         #expect(URL(string: src ?? "")?.path == "/Volumes/Мой диск/Одобрено/R&D \"1\".mov")
     }
@@ -246,7 +246,7 @@ struct TimelineTests {
         }
         // Последний кадр клипа 25 к/с на таймлайне 60: он сам, без предыдущего.
         let tail = FCPXML.make([video(f25, [(599 * 0.04, 24)])], root: URL(filePath: "/a"), name: "T", frame: Rational(1, 60)).xml
-        #expect(tail.contains("start=\"599/25s\" duration=\"1/60s\""))
+        #expect(tail.contains("start=\"599/25s\" duration=\"1/30s\""))
         // 29,97 до конца файла и один последний кадр на таймлайне 25: оба кончаются на предпоследнем кадре, последний Resolve не покажет.
         let ends = FCPXML.make([video(f29, [(569 * f29.seconds, 600 * f29.seconds), (599 * f29.seconds, 600 * f29.seconds)])], root: URL(filePath: "/a"), name: "T", frame: f25).xml
         #expect(ends.contains("start=\"189189/10000s\" duration=\"27/25s\"") && ends.contains("start=\"299299/15000s\" duration=\"1/25s\""))
@@ -262,41 +262,82 @@ struct TimelineTests {
         #expect(xml.contains("duration=\"152/25s\" tcFormat"))
     }
 
-    /// Измерено в Resolve 21 на клипах из 120 кадров: обрезанный кусок оставляет чёрный кадр.
-    @Test func resolveKeepsPieceWhole() {
-        let up = 25 * 1001 / 30000.0, down = 30000 / 1001.0 / 25
-        for (first, length, whole) in [(109, 13, false), (109, 12, true), (108, 14, false), (108, 13, true), (107, 15, false), (100, 23, true), (100, 22, true), (0, 143, true)] as [(Int64, Int64, Bool)] {
-            #expect(FCPXML.fits(first, length, of: 120, ratio: up) == whole, "25 на 29,97: \(first), \(length)")
-        }
-        for (first, length, whole) in [(89, 26, false), (89, 25, true), (88, 26, true), (119, 1, false), (118, 1, true), (118, 2, false)] as [(Int64, Int64, Bool)] {
-            #expect(FCPXML.fits(first, length, of: 120, ratio: down) == whole, "29,97 на 25: \(first), \(length)")
-        }
-        // Ровно до конца: та же частота и вдвое большая.
-        #expect(FCPXML.fits(119, 1, of: 120, ratio: 1) && FCPXML.fits(0, 60, of: 120, ratio: 2) && !FCPXML.fits(119, 2, of: 120, ratio: 1))
+    /// Замеры в Resolve 21: клип из 120 кадров, отрезок с каждого кадра до конца файла и на кадр таймлайна короче.
+    /// Сколько из них Resolve обрезал, оставив чёрный кадр.
+    private static let measured: [(clip: Rational, start: (Int64, Int64, Int64, Int64), timeline: Rational, cutLongest: Int, cutShorter: Int)] = {
+        let f24 = Rational(1, 24), f25 = Rational(1, 25), f29 = Rational(1001, 30000), f50 = Rational(1, 50)
+        return [
+            (f25, (0, 0, 0, 0), f29, 96, 0), (f25, (0, 0, 0, 0), f24, 20, 0), (f25, (0, 0, 0, 0), f50, 0, 0),
+            (f25, (0, 0, 0, 1), f29, 120, 0), (f25, (1, 0, 0, 0), f29, 114, 0), (f25, (10, 12, 33, 8), f29, 113, 0),
+            (f25, (10, 12, 33, 8), f24, 105, 0), (f25, (10, 12, 33, 8), f50, 0, 0),
+            (f25, (10, 12, 33, 9), f29, 120, 16), (f25, (23, 10, 5, 13), f29, 120, 93),
+            (f29, (0, 0, 0, 0), f25, 19, 0), (f29, (0, 0, 0, 0), f24, 23, 0), (f29, (0, 0, 0, 0), f50, 39, 0),
+            (f29, (0, 0, 0, 1), f25, 119, 0), (f29, (1, 0, 0, 0), f25, 19, 0), (f29, (10, 12, 33, 8), f25, 79, 0),
+            (f29, (10, 12, 33, 8), f24, 72, 0), (f29, (10, 12, 33, 8), f50, 120, 39),
+            (f29, (10, 12, 33, 9), f25, 59, 0), (f29, (23, 10, 5, 13), f25, 119, 13),
+        ]
+    }()
+
+    private static func origin(_ t: (Int64, Int64, Int64, Int64), _ frame: Rational) -> Rational {
+        frame * ((t.0 * 3600 + t.1 * 60 + t.2) * Int64((1 / frame.seconds).rounded()) + t.3)
     }
 
-    /// Любой отрезок у конца клипа на любом таймлайне: Resolve его не обрежет, а последний видимый кадр рядом с концом.
+    @Test func ruleMatchesResolve() {
+        for m in Self.measured {
+            let ratio = m.timeline.seconds / m.clip.seconds, origin = Self.origin(m.start, m.clip).seconds / m.timeline.seconds
+            var cut = [0, 0]
+            for first in 0..<120 as Range<Int64> {
+                let longest = Int64((Double(120 - first) / ratio + 1e-9).rounded(.down))
+                for (i, length) in [longest, longest - 1].enumerated() where length > 0 && !FCPXML.fits(first, length, of: 120, ratio: ratio, origin: origin) { cut[i] += 1 }
+            }
+            // Пропустить обрезку нельзя. Быть строже Resolve на один кусок можно: чёрного кадра это не даёт.
+            #expect((m.cutLongest...m.cutLongest + 1).contains(cut[0]) && (m.cutShorter...m.cutShorter + 1).contains(cut[1]), "\(m) \(cut)")
+        }
+    }
+
+    /// Любой отрезок у конца клипа, с таймкодом и без, на любом таймлайне: Resolve его не обрежет, а последний видимый кадр рядом с концом.
     @Test func pieceAtTheEndIsNeverCut() throws {
         for source in [f23, f25, f29, f59, Rational(1, 60), Rational(1, 240)] {
-            for frames in [119, 120, 121, 600] as [Int64] {
-                for frame in FrameRates.timeline {
-                    let ratio = frame.seconds / source.seconds
-                    let marks = (1...40).map { (Double(frames - $0) * source.seconds, Double(frames) * source.seconds) }
-                    let xml = FCPXML.make([video(source, marks, frames: frames)], root: URL(filePath: "/a"), name: "T", frame: frame).xml
-                    for (i, piece) in try XMLDocument(xmlString: xml).nodes(forXPath: "//spine/asset-clip").compactMap({ $0 as? XMLElement }).enumerated() {
-                        let first = Int64((seconds(piece.attribute(forName: "start")?.stringValue) / source.seconds).rounded())
-                        let length = Int64((seconds(piece.attribute(forName: "duration")?.stringValue) / frame.seconds).rounded())
-                        #expect(FCPXML.fits(first, length, of: frames, ratio: ratio), "\(source) \(frame) \(frames) \(i + 1)")
-                        #expect(Double(first) > Double(frames) - Double(i + 1) - 2 * ratio - 3, "\(source) \(frame) \(frames) \(i + 1)")
-                        let seen = Double(first) + Double(length - 1) * ratio
-                        #expect(seen + 0.001 >= Double(frames - 1) - 2 * max(1, ratio) - 1, "\(source) \(frame) \(frames) \(i + 1): \(seen)")
+            for start in [(0, 0, 0, 0), (0, 0, 0, 1), (10, 12, 33, 7), (23, 10, 5, 13)] as [(Int64, Int64, Int64, Int64)] {
+                let origin = Self.origin(start, source)
+                for frames in [119, 120, 121, 600] as [Int64] {
+                    var clip = video(source, (1...40).map { (Double(frames - $0) * source.seconds, Double(frames) * source.seconds) }, frames: frames)
+                    clip.sourceStart = origin
+                    for frame in FrameRates.timeline {
+                        let ratio = frame.seconds / source.seconds
+                        let xml = FCPXML.make([clip], root: URL(filePath: "/a"), name: "T", frame: frame).xml
+                        let pieces = try XMLDocument(xmlString: xml).nodes(forXPath: "//spine/asset-clip").compactMap { $0 as? XMLElement }
+                        #expect(pieces.count == 40)
+                        for (i, piece) in pieces.enumerated() {
+                            let first = Int64(((seconds(piece.attribute(forName: "start")?.stringValue) - origin.seconds) / source.seconds).rounded())
+                            let length = Int64((seconds(piece.attribute(forName: "duration")?.stringValue) / frame.seconds).rounded())
+                            #expect(FCPXML.fits(first, length, of: frames, ratio: ratio, origin: origin.seconds / frame.seconds), "\(source) \(start) \(frame) \(frames) \(i + 1)")
+                            #expect(Double(first) > Double(frames) - Double(i + 1) - 3 * ratio - 4, "\(source) \(start) \(frame) \(frames) \(i + 1)")
+                            let seen = Double(first) + Double(length - 1) * ratio
+                            #expect(seen > Double(frames - 1) - 3 * max(1, ratio) - 1, "\(source) \(start) \(frame) \(frames) \(i + 1): \(seen)")
+                        }
                     }
                 }
             }
         }
-        // Последние 10 кадров клипа 25 к/с на 29,97: в Resolve здесь был чёрный кадр.
-        let xml = FCPXML.make([video(f25, [(110 * 0.04, 120 * 0.04)], frames: 120)], root: URL(filePath: "/a"), name: "T", frame: f29).xml
-        #expect(xml.contains("start=\"22/5s\" duration=\"11011/30000s\""))
+    }
+
+    /// Случаи с проверки в Resolve: здесь были чёрные кадры или зря терялся последний.
+    @Test func endsSeenInResolve() {
+        func xml(_ clip: Clip, _ frame: Rational, _ start: Rational = Rational(0)) -> String {
+            var clip = clip
+            clip.sourceStart = start
+            return FCPXML.make([clip], root: URL(filePath: "/a"), name: "T", frame: frame).xml
+        }
+        #expect(xml(video(f25, [(4.4, 4.8)], frames: 120), f29).contains("start=\"22/5s\" duration=\"11011/30000s\""))
+        // Целый клип 29,97 на 25 занимает 100 кадров, а с таймкодом не на границе кадра 99.
+        #expect(xml(video(f29, frames: 120), f25).contains("duration=\"4s\" tcFormat"))
+        #expect(xml(video(f29, frames: 120), f25, Self.origin((10, 12, 33, 7), f29)).contains("duration=\"99/25s\" tcFormat"))
+        // Целый клип 25 на 29,97: 143 кадра, с таймкодом 142.
+        #expect(xml(video(f25, frames: 120), f29).contains("duration=\"143143/30000s\" tcFormat"))
+        #expect(xml(video(f25, frames: 120), f29, Self.origin((10, 12, 33, 7), f25)).contains("duration=\"71071/15000s\" tcFormat"))
+        // При одинаковой частоте таймкод ничего не отнимает.
+        #expect(xml(video(f25, frames: 120), f25, Self.origin((10, 12, 33, 7), f25)).contains("duration=\"24/5s\" tcFormat"))
     }
 }
 

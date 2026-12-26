@@ -61,30 +61,29 @@ enum FCPXML {
         return (items, skipped)
     }
 
-    /// Поместится ли кусок в файл по меркам Resolve. ratio: сколько кадров клипа в кадре таймлайна.
-    /// Иначе Resolve обрежет кусок на кадр и оставит чёрный. Проверено в Resolve 21: при разных частотах мешает и конец
-    /// ближе полукадра до конца файла, и конец за последним целым кадром таймлайна внутри файла.
-    static func fits(_ first: Int64, _ length: Int64, of frames: Int64, ratio: Double) -> Bool {
-        let end = Double(first) + Double(length) * ratio, whole = (Double(frames) / ratio + 1e-6).rounded(.down)
-        return Double(first) / ratio + Double(length) <= whole + 1e-6
-            && (end <= Double(frames) - 0.5 || abs(end - Double(frames)) < 1e-6)
+    /// Не обрежет ли Resolve кусок у конца файла: обрезанный оставляет на своём месте чёрный кадр.
+    /// Resolve считает в кадрах таймлайна и отдельно отбрасывает доли кадра у таймкода файла и у его длины.
+    /// Измерено в Resolve 21 на 4762 кусках. ratio: сколько кадров клипа в кадре таймлайна, origin: таймкод файла в кадрах таймлайна.
+    static func fits(_ first: Int64, _ length: Int64, of frames: Int64, ratio: Double, origin: Double) -> Bool {
+        func whole(_ x: Double) -> Double { (x + 1e-6).rounded(.down) }
+        return origin - whole(origin) + Double(first) / ratio + Double(length) <= whole(Double(frames) / ratio) + 1e-6
     }
 
     /// Начало в кадрах клипа и длина в кадрах таймлайна для отмеченных кадров first..<last.
     /// Начало всегда на целом кадре клипа: доли кадра Resolve округляет по-своему.
-    private static func place(_ first: Int64, _ last: Int64, of frames: Int64, ratio: Double) -> (first: Int64, length: Int64) {
+    private static func place(_ first: Int64, _ last: Int64, of frames: Int64, ratio: Double, origin: Double) -> (first: Int64, length: Int64) {
         // Длину округляем вверх, чтобы отмеченное вошло целиком.
         func needed(_ start: Int64) -> Int64 { max(1, Int64((Double(last - start) / ratio - 0.001).rounded(.up))) }
-        if fits(first, needed(first), of: frames, ratio: ratio) { return (first, needed(first)) }
+        if fits(first, needed(first), of: frames, ratio: ratio, origin: origin) { return (first, needed(first)) }
 
         // У конца файла места не хватает: берём короче или начинаем чуть раньше, смотря где виден более поздний кадр.
         var best: (first: Int64, length: Int64, seen: Int64)?
         let step = Int64(ratio.rounded(.up))
-        for start in stride(from: first, through: max(0, first - 2 * step - 1), by: -1) {
+        for start in stride(from: first, through: max(0, first - 3 * step - 1), by: -1) {
             // Лишнего спереди не больше кадра таймлайна, дальше ищем, только если иначе кусок не помещается совсем.
             if best != nil, first - start > step { break }
             var length = needed(start)
-            while length > 0, !fits(start, length, of: frames, ratio: ratio) { length -= 1 }
+            while length > 0, !fits(start, length, of: frames, ratio: ratio, origin: origin) { length -= 1 }
             guard length > 0 else { continue }
             let seen = min(last - 1, start + Int64((Double(length - 1) * ratio + 0.001).rounded(.down)))
             if seen > best?.seen ?? -1 { best = (start, length, seen) }
@@ -131,7 +130,7 @@ enum FCPXML {
             for (start, end, note) in ranges {
                 let begin = min(max(0, Int64((start / frame.seconds).rounded())), item.frames - 1)
                 let last = min(max(begin + 1, Int64((end / frame.seconds).rounded())), item.frames)
-                let (first, length) = place(begin, last, of: item.frames, ratio: main.frame.seconds / frame.seconds)
+                let (first, length) = place(begin, last, of: item.frames, ratio: main.frame.seconds / frame.seconds, origin: origin.seconds / main.frame.seconds)
                 let attributes = "ref=\"\(assetID)\" name=\"\(title)\" offset=\"\(time(main.frame * position))\" start=\"\(time(origin + frame * first))\" duration=\"\(time(main.frame * length))\" tcFormat=\"NDF\""
                 spine += note.isEmpty
                     ? "                        <asset-clip \(attributes)/>\n"
