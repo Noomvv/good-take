@@ -51,7 +51,7 @@ final class Library {
     @ObservationIgnored let searchField = FieldLink()
     private(set) var folderChoice = 0
     /// Курсор стоит в поле папки: стрелки выбирают вариант, а не клип.
-    @ObservationIgnored var folderFieldActive = false
+    var folderFieldActive: Bool { folderField.isFocused }
     /// Чёрный фон вместо размытого кадра, запоминается.
     var blackBackground: Bool { didSet { defaults.set(blackBackground, forKey: "blackBackground") } }
     /// Куда только что положили клип, чтобы отметить это на карточке папки.

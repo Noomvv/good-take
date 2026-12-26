@@ -219,14 +219,15 @@ private struct FolderSearch: View {
             }
         }
         .padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 14)
-        .onDisappear { library.folderFieldActive = false; releaseFocus() }
+        // Панель могли тут же открыть снова: у новой курсор не отнимаем.
+        .onDisappear { if library.folderQuery == nil { releaseFocus() } }
     }
 
     private var field: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("В какую папку").font(.system(size: 15, weight: .bold))
             InputField(prompt: "Имя папки", text: Binding(get: { library.folderQuery ?? "" }, set: { if library.folderQuery != nil { library.folderQuery = $0 } }), link: library.folderField, size: 15,
-                       onFocus: { focused = $0; library.folderFieldActive = $0 }, onSubmit: { library.choose() }, onExit: { library.folderQuery = nil })
+                       onFocus: { focused = $0 }, onSubmit: { library.choose() }, onExit: { library.folderQuery = nil })
                 .padding(.horizontal, 13).frame(height: 42)
                 .modifier(FieldBackground(focused: focused))
         }
