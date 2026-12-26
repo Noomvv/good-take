@@ -10,14 +10,20 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/goodtake-dmg.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 echo "Собираю Release…"
+# Отладочные записи вырезаются до подписи: в них пути к исходникам с именем пользователя.
 if ! xcodebuild -project "$root/Otbor.xcodeproj" -scheme Otbor -configuration Release \
-    -destination "generic/platform=macOS" -derivedDataPath "$work/dd" build > "$work/build.log" 2>&1; then
+    -destination "generic/platform=macOS" -derivedDataPath "$work/dd" \
+    DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES STRIP_STYLE=debugging build > "$work/build.log" 2>&1; then
     grep -E "error:|BUILD FAILED" "$work/build.log" >&2 || tail -20 "$work/build.log" >&2
     exit 1
 fi
 
 app="$work/dd/Build/Products/Release/Good Take.app"
 codesign --verify --deep --strict "$app"
+if grep -rqaF "$HOME/" "$app"; then
+    echo "В приложении остался путь к домашней папке, DMG не собран." >&2
+    exit 1
+fi
 version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")"
 
 mkdir "$work/dmg"
